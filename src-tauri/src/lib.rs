@@ -18,12 +18,23 @@ use std::time::{Duration, Instant};
 use store::{Settings, Store};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri::window::Color;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_positioner::{Position, WindowExt};
 
 const TRAY_ID: &str = "main";
 const TITLE_MAX_CHARS: usize = 32;
 const FOCUS_TICK: Duration = Duration::from_millis(250);
+const POPOVER: &str = "main";
+/// A tray click this soon after the popover closed is the click that closed it.
+const REOPEN_GUARD: Duration = Duration::from_millis(300);
+
+/// When the popover was last closed. The popover is created on open and destroyed
+/// on close, so WebKit's processes don't hold memory while it is hidden.
+#[derive(Default)]
+struct Popover {
+    closed_at: Mutex<Option<Instant>>,
+}
 
 struct Timers {
     pomodoro: Pomodoro,
@@ -333,16 +344,44 @@ fn update_tray(app: &AppHandle) {
     let _ = tray.set_title(tray_title(&player, show_title, &focus));
 }
 
+fn close_popover(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(POPOVER) {
+        *app.state::<Popover>().closed_at.lock().unwrap() = Some(Instant::now());
+        let _ = win.destroy();
+    }
+}
+
+fn open_popover(app: &AppHandle, position: Position) -> tauri::Result<()> {
+    let win = WebviewWindowBuilder::new(app, POPOVER, WebviewUrl::App("index.html".into()))
+        .title("Tapedeck")
+        .inner_size(340.0, 520.0)
+        .resizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        // Same as the page background, so there is no white flash while it loads.
+        .background_color(Color(0x1d, 0x1a, 0x22, 0xff))
+        .build()?;
+    let _ = win.move_window(position);
+    win.show()?;
+    win.set_focus()?;
+    Ok(())
+}
+
 fn toggle_window(app: &AppHandle) {
-    let Some(win) = app.get_webview_window("main") else {
+    if app.get_webview_window(POPOVER).is_some() {
+        close_popover(app);
         return;
-    };
-    if win.is_visible().unwrap_or(false) {
-        let _ = win.hide();
-    } else {
-        let _ = win.move_window(Position::TrayCenter);
-        let _ = win.show();
-        let _ = win.set_focus();
+    }
+    let just_closed = app
+        .state::<Popover>()
+        .closed_at
+        .lock()
+        .unwrap()
+        .is_some_and(|t| t.elapsed() < REOPEN_GUARD);
+    if !just_closed && let Err(e) = open_popover(app, Position::TrayCenter) {
+        log::error!("open popover: {e}");
     }
 }
 
@@ -390,6 +429,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_positioner::init())
+        .manage(Popover::default())
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -458,18 +498,15 @@ pub fn run() {
 
             // Dev aid: open the popover at launch (there is no tray click to position it by).
             #[cfg(debug_assertions)]
-            if std::env::var_os("TAPEDECK_SHOW").is_some()
-                && let Some(win) = app.get_webview_window("main")
-            {
-                let _ = win.move_window(Position::TopRight);
-                let _ = win.show();
+            if std::env::var_os("TAPEDECK_SHOW").is_some() {
+                open_popover(app.handle(), Position::TopRight)?;
             }
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Behave like a menu bar popover: clicking elsewhere hides it.
+            // Behave like a menu bar popover: clicking elsewhere closes it.
             if let WindowEvent::Focused(false) = event {
-                let _ = window.hide();
+                close_popover(window.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -495,8 +532,17 @@ pub fn run() {
             set_ambient_on,
             quit
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tapedeck");
+        .build(tauri::generate_context!())
+        .expect("error while building tapedeck")
+        .run(|_app, event| {
+            // Closing the popover closes the last window; only "Выйти" (code Some) quits.
+            if let RunEvent::ExitRequested {
+                code: None, api, ..
+            } = event
+            {
+                api.prevent_exit();
+            }
+        });
 }
 
 #[cfg(test)]

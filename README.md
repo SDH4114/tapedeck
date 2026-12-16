@@ -11,6 +11,7 @@ Click the cassette icon in the menu bar, pick a mood (lo-fi, jazz, ambient, chil
 - Pomodoro timer (25/5, long break every 4 rounds by default) shown in the menu bar as `● 24:13`. A soft chime marks each phase; the radio drops to 15% during breaks.
 - Sleep timer (15–90 min): the last 30 seconds fade out, then radio and ambient sounds stop.
 - Ambient mixer on top of the radio: rain, waves, wind, fireplace, pink and brown noise, each with its own slider. All sounds are synthesized in Rust, there are no audio files.
+- Light on memory: about 20 MB while the popover is closed. The popover's web view is created on open and destroyed on close.
 - Audio is decoded in Rust (rodio + symphonia): MP3, AAC-LC, Ogg Vorbis, FLAC. HLS, Opus and HE-AAC streams are filtered out.
 
 ## Requirements
@@ -19,11 +20,20 @@ Click the cassette icon in the menu bar, pick a mood (lo-fi, jazz, ambient, chil
 - Rust 1.85+ (edition 2024)
 - Node.js, only to run the Tauri CLI through `npx`
 
-## Run
+## Build and install the app
 
 ```sh
-cd src-tauri
-cargo run
+make app       # build src-tauri/target/release/bundle/macos/Tapedeck.app
+make install   # build and copy to /Applications (replaces an old copy)
+make open      # install and launch
+```
+
+`make install INSTALL_DIR=~/Applications` installs somewhere else. The bundle is ad-hoc signed: it runs on this Mac, but it is not notarized for distribution.
+
+## Run from source
+
+```sh
+make dev       # same as: cd src-tauri && cargo run
 ```
 
 The app has no Dock icon. Look for the cassette in the menu bar.
@@ -34,22 +44,10 @@ To open the popover at launch without clicking the icon (debug builds only):
 TAPEDECK_SHOW=1 cargo run
 ```
 
-## Build the app bundle
-
-```sh
-cd src-tauri
-npx @tauri-apps/cli@2 build
-```
-
-Result: `src-tauri/target/release/bundle/macos/Tapedeck.app`. The bundle is not signed or notarized.
-
 ## Tests and checks
 
 ```sh
-cd src-tauri
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+make check     # cargo fmt --check, clippy -D warnings, cargo test
 ```
 
 Live check without the UI. It needs the network and plays sound:

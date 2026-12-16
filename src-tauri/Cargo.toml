@@ -1,6 +1,6 @@
 [package]
 name = "tapedeck"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Lo-fi radio player for the macOS menu bar"
 
@@ -22,3 +22,10 @@ ureq = "3.6.0"
 
 [build-dependencies]
 tauri-build = { version = "2.8.1", features = [] }
+
+[profile.release]
+# Smaller binary and fewer resident pages; panics stay unwinding so a failed
+# stream thread does not take the whole app down.
+lto = true
+codegen-units = 1
+strip = true

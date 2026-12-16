@@ -115,6 +115,7 @@ function setActiveTab(id) {
 
 async function showMood(id) {
   setActiveTab(id);
+  localStorage.setItem("mood", id);
   ui.search.value = "";
   if (id === FAVORITES) {
     renderList(favorites, "Пока пусто. Нажми ♡ у играющей станции.");
@@ -296,7 +297,9 @@ async function setupAmbient(settings) {
 
 // ---- View switching ----
 
+// The popover is rebuilt on every open; these keep it where the user left it.
 function showView(name) {
+  localStorage.setItem("view", name);
   for (const b of $("tabs").children) b.classList.toggle("active", b.dataset.view === name);
   for (const v of ["radio", "focus", "ambient"]) $(`view-${v}`).hidden = v !== name;
 }
@@ -351,7 +354,10 @@ async function init() {
     }
   });
 
-  showMood(favorites.length ? FAVORITES : moods[0].id);
+  showView(localStorage.getItem("view") || "radio");
+  const savedMood = localStorage.getItem("mood");
+  const known = savedMood === FAVORITES || moods.some((m) => m.id === savedMood);
+  showMood(known ? savedMood : favorites.length ? FAVORITES : moods[0].id);
 }
 
 init().catch((e) => {

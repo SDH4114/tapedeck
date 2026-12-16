@@ -20,7 +20,7 @@ Prototype, v0.2.0. Phase 1 (radio) and phase 2 (focus and ambient) are done. Liv
 - Audio: rodio 0.23 (uses symphonia 0.5 internally, `symphonia-aac` feature on), rtrb 0.3 ring buffer
 - HTTP: ureq 3 (blocking); serde/serde_json; souvlaki 0.9 for media controls
 - UI: plain HTML/CSS/JS in `ui/`, no npm deps and no bundler; `withGlobalTauri` gives `window.__TAURI__`
-- Tauri CLI only through `npx @tauri-apps/cli@2` (not installed via cargo)
+- Tauri CLI only through `npx @tauri-apps/cli@2` (not installed via cargo); `Makefile` wraps it
 
 ## Structure
 - `src-tauri/src/lib.rs`: Tauri builder, tray and menu, commands, wiring player events to UI, tray and media
@@ -35,7 +35,8 @@ Prototype, v0.2.0. Phase 1 (radio) and phase 2 (focus and ambient) are done. Liv
 - `src-tauri/src/media.rs`: souvlaki wrapper, main thread only
 - `src-tauri/examples/smoke.rs`: live check without UI (network and sound)
 - `src-tauri/examples/ambient.rs`: play sounds or the chime; `stats` prints loudness per sound and CPU cost
-- `src-tauri/tauri.conf.json`, `capabilities/default.json`, `icons/`
+- `src-tauri/tauri.conf.json` (no windows declared; ad-hoc signing), `src-tauri/Info.plist` (merged by Tauri: `LSUIElement`), `capabilities/default.json`, `icons/`
+- `Makefile`: `app`, `install` (`INSTALL_DIR`, default /Applications), `open`, `dev`, `check`, `clean`
 - `ui/index.html`, `ui/app.js`, `ui/style.css`, `ui/cassette.svg`
 - `scripts/make_icons.py`: draws `icons/tray.png` and `icons/source.png` (stdlib only)
 
@@ -50,9 +51,10 @@ Prototype, v0.2.0. Phase 1 (radio) and phase 2 (focus and ambient) are done. Liv
 - `AppState.timers` (pomodoro + sleep) is runtime only; pomodoro durations, ambient levels and the switch persist in `Settings`.
 
 ## Commands
-Run from `src-tauri/`:
+From the repo root: `make app` (bundle, ad-hoc signed), `make install` / `make open`, `make dev`, `make check`.
+From `src-tauri/`:
 - Run (dev): `cargo run`; `TAPEDECK_SHOW=1 cargo run` opens the popover at launch (debug builds only)
-- Bundle: `npx @tauri-apps/cli@2 build`, output in `target/release/bundle/macos/Tapedeck.app` (unsigned)
+- Bundle: `npx @tauri-apps/cli@2 build`, output in `target/release/bundle/macos/Tapedeck.app`
 - Checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (44 tests; no internet or audio device, one test uses a local TCP server)
 - Live: `cargo run --example smoke -- lofi 10`, `cargo run --example smoke -- "name:Nightwave Plaza" 10`
 - Ambient: `cargo run --release --example ambient -- rain,fire 10`, `-- chime`, `-- stats` (all six sounds ≈ 1% of one core)
@@ -72,6 +74,8 @@ Run from `src-tauri/`:
 - Station URLs are never hardcoded; everything comes from Radio Browser (SomaFM terms for third-party apps are unclear).
 - Spotify will only ever be a remote for the official app (Spotify policy); Apple Music needs MusicKit, which only Swift has, so that phase needs a Swift bridge.
 - Bundle id `com.amikolabs.tapedeck`.
+- The popover web view exists only while open: created on tray click (`open_popover`), destroyed on blur (`close_popover`). Measured footprint: ~83 MB before (web view always alive) vs ~20 MB closed now; WebContent exits at once, WebKit.GPU within about a minute, WebKit.Networking (~8 MB) stays after the first open. Cost: each open reloads the page (state comes back from commands; tab and mood from `localStorage`).
+- Release profile: `lto = true`, `codegen-units = 1`, `strip = true` (binary 16.4 → 9.7 MB). No `panic = "abort"`: a panic in a stream thread must not kill the app.
 - Ambient sounds are synthesized, not samples: no licences, no assets, tiny cost. Each sound is trimmed to about −19.5 dBFS RMS at full level (check with `ambient -- stats` after changing a voice). A café sound was skipped: noise synthesis can't fake it convincingly.
 - Ambient slider maps to gain as level² (even-feeling slider). Sounds at zero are skipped in the mix.
 - During a break the radio keeps streaming at 15% instead of stopping (no reconnect when focus resumes).
@@ -79,7 +83,8 @@ Run from `src-tauri/`:
 
 ## Gotchas
 - `bundle.macOS.minimumSystemVersion` must stay `null`. Any value makes the Tauri CLI set `MACOSX_DEPLOYMENT_TARGET`, and with ld-27200 that produces corrupt proc-macro dylibs ("mis-aligned LINKEDIT string pool", `can't find crate for phf_macros/tauri_macros`). After such a failure, `rm -rf src-tauri/target/release`.
-- Window hides on `Focused(false)`; positioning uses `Position::TrayCenter`, which needs a tray event first.
+- Closing the popover closes the last window, which makes Tauri request exit: `run` prevents `ExitRequested` with `code: None`; `app.exit(0)` (code `Some`) still quits.
+- A tray click right after a blur-close is the click that caused the blur: `REOPEN_GUARD` (300 ms) stops it from reopening the popover. Positioning uses `Position::TrayCenter`, which needs a tray event first.
 - `Media` is managed after `PlayerHandle::spawn`, so the callback uses `try_state::<Media>()`.
 - The agent's terminal has no Screen Recording or Accessibility permission: `screencapture` and clicking the tray via osascript fail or hang. To check the UI, render `ui/` in headless Helium with a mocked `window.__TAURI__`.
 - `block v0.1.6` (through souvlaki) prints a future-incompat warning; harmless for now.
