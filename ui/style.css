@@ -1,0 +1,251 @@
+:root {
+  --bg: #1d1a22;
+  --panel: #27232e;
+  --line: #36313f;
+  --text: #f4ede4;
+  --muted: #a59bb0;
+  --accent: #ff9e70;
+  --accent-2: #b48cf2;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.now {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(255, 158, 112, 0.18), rgba(180, 140, 242, 0.18));
+}
+
+.cover {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--panel) url("cassette.svg") center / 26px no-repeat;
+}
+
+.cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: var(--panel);
+}
+
+.meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.track,
+.station {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.track {
+  font-weight: 600;
+}
+
+.station {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.now.connecting .station::after {
+  content: " · подключение…";
+}
+
+.now.error .station {
+  color: #ff8a8a;
+}
+
+.fav {
+  flex: none;
+  font-size: 18px;
+  color: var(--muted);
+  padding: 4px;
+}
+
+.fav.on {
+  color: var(--accent);
+}
+
+.play {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #2a1a12;
+  font-size: 15px;
+  display: grid;
+  place-items: center;
+}
+
+.play:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.volume {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  padding: 0 4px;
+}
+
+.volume input {
+  flex: 1;
+  accent-color: var(--accent);
+}
+
+.moods {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.moods button {
+  padding: 7px 4px;
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.moods button.active {
+  background: var(--accent-2);
+  color: #1d1430;
+  font-weight: 600;
+}
+
+.search {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+
+.search:focus {
+  border-color: var(--accent-2);
+}
+
+.list {
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+}
+
+.list li:hover {
+  background: var(--panel);
+}
+
+.list li.current {
+  background: rgba(255, 158, 112, 0.15);
+}
+
+.list img,
+.list .noimg {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  object-fit: cover;
+  background: var(--panel) url("cassette.svg") center / 16px no-repeat;
+}
+
+.list .name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.list .info {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.empty {
+  flex: 1;
+  color: var(--muted);
+  text-align: center;
+  padding-top: 24px;
+}
+
+footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+footer label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.link {
+  color: var(--muted);
+}
+
+.link:hover {
+  color: var(--text);
+}

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tapedeck</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <section class="now" id="now">
+      <div class="cover" id="cover"><img id="cover-img" alt="" hidden /></div>
+      <div class="meta">
+        <div class="track" id="track">Ничего не играет</div>
+        <div class="station" id="station">Выбери настроение ниже</div>
+      </div>
+      <button class="fav" id="fav" title="В избранное" hidden>♡</button>
+      <button class="play" id="play" title="Играть / стоп" aria-label="Играть">
+        <span id="play-icon">▶</span>
+      </button>
+    </section>
+
+    <div class="volume">
+      <span aria-hidden="true">🔈︎</span>
+      <input type="range" id="volume" min="0" max="100" value="70" aria-label="Громкость" />
+    </div>
+
+    <nav class="moods" id="moods"></nav>
+
+    <input class="search" id="search" type="search" placeholder="Поиск станции по названию" />
+
+    <ul class="list" id="list"></ul>
+    <div class="empty" id="empty" hidden></div>
+
+    <footer>
+      <label><input type="checkbox" id="show-title" /> Название в меню-баре</label>
+      <button class="link" id="quit">Выйти</button>
+    </footer>
+
+    <script src="app.js"></script>
+  </body>
+</html>
