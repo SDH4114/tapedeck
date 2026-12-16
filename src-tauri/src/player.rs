@@ -9,7 +9,9 @@
 //! they share one output device with the radio.
 
 use crate::ambient::{AmbientControls, AmbientMix, Chime, ChimeKind};
+use crate::analyzer::{Tap, TapWriter};
 use crate::dsp::{Gain, Smoother};
+use crate::eq::{EqControls, Equalizer};
 use crate::icy::IcyReader;
 use crate::radio::{self, Station};
 use rodio::{ChannelCount, Decoder, Player, SampleRate, Source};
@@ -63,6 +65,9 @@ pub struct PlayerHandle {
     state: Arc<Mutex<PlayerState>>,
     radio_gain: Gain,
     ambient: AmbientControls,
+    eq: EqControls,
+    radio_tap: Tap,
+    ambient_tap: Tap,
 }
 
 impl PlayerHandle {
@@ -77,12 +82,16 @@ impl PlayerHandle {
         let (tx, rx) = mpsc::channel();
         let radio_gain = Gain::new(1.0);
         let ambient = AmbientControls::new();
+        let eq = EqControls::default();
+        let (radio_tap, ambient_tap) = (Tap::new(), Tap::new());
         let shared = Shared {
             state: state.clone(),
             on_change,
             radio_gain: radio_gain.clone(),
+            eq: eq.clone(),
+            tap: radio_tap.clone(),
         };
-        let mix = AmbientMix::new(&ambient);
+        let mix = AmbientMix::new(&ambient).with_tap(&ambient_tap);
         thread::Builder::new()
             .name("audio".into())
             .spawn(move || audio_thread(rx, shared, mix))
@@ -92,7 +101,19 @@ impl PlayerHandle {
             state,
             radio_gain,
             ambient,
+            eq,
+            radio_tap,
+            ambient_tap,
         }
+    }
+
+    pub fn eq(&self) -> &EqControls {
+        &self.eq
+    }
+
+    /// Copies of what the radio and the ambient mix are playing, for the spectrum.
+    pub fn taps(&self) -> Vec<Tap> {
+        vec![self.radio_tap.clone(), self.ambient_tap.clone()]
     }
 
     /// Extra radio gain on top of the volume: ducking on breaks, the sleep fade.
@@ -143,6 +164,8 @@ struct Shared {
     state: Arc<Mutex<PlayerState>>,
     on_change: OnChange,
     radio_gain: Gain,
+    eq: EqControls,
+    tap: Tap,
 }
 
 impl Shared {
@@ -307,6 +330,8 @@ fn play_once(
             RADIO_GAIN_GLIDE_S,
         ),
         gain: shared.radio_gain.clone(),
+        eq: Equalizer::new(shared.eq.clone(), rate.get(), channels.get()),
+        tap: shared.tap.writer(rate.get(), channels.get()),
     });
 
     let mut played = false;
@@ -390,6 +415,8 @@ struct RingSource {
     finished: Arc<AtomicBool>,
     gain: Gain,
     smooth: Smoother,
+    eq: Equalizer,
+    tap: TapWriter,
 }
 
 impl Iterator for RingSource {
@@ -397,11 +424,14 @@ impl Iterator for RingSource {
 
     fn next(&mut self) -> Option<f32> {
         let g = self.smooth.next(self.gain.get());
-        match self.consumer.pop() {
-            Ok(s) => Some(s * g),
-            Err(_) if self.finished.load(Ordering::SeqCst) => None,
-            Err(_) => Some(0.0),
-        }
+        let s = match self.consumer.pop() {
+            Ok(s) => s,
+            Err(_) if self.finished.load(Ordering::SeqCst) => return None,
+            Err(_) => 0.0,
+        };
+        let out = self.eq.process(s) * g;
+        self.tap.push(out);
+        Some(out)
     }
 }
 
@@ -445,6 +475,8 @@ mod tests {
             finished: finished.clone(),
             gain: Gain::new(1.0),
             smooth: Smoother::new(1.0, 88_200.0, 0.7),
+            eq: Equalizer::new(EqControls::default(), 44_100, 2),
+            tap: Tap::new().writer(44_100, 2),
         };
         p.push(0.5).unwrap();
         assert_eq!(src.next(), Some(0.5));
@@ -466,16 +498,18 @@ mod tests {
             finished: Arc::new(AtomicBool::new(false)),
             gain: gain.clone(),
             smooth: Smoother::new(1.0, 88_200.0, 0.7),
+            eq: Equalizer::new(EqControls::default(), 44_100, 2),
+            tap: Tap::new().writer(44_100, 2),
         };
         for _ in 0..400_000 {
-            p.push(1.0).unwrap();
+            p.push(0.5).unwrap(); // below the EQ limiter knee
         }
         gain.set(0.15);
         let first = src.next().unwrap();
-        assert!(first > 0.99, "no jump: {first}");
+        assert!(first > 0.495, "no jump: {first}");
         // Four seconds is almost six time constants.
         let later = src.nth(88_200 * 4).unwrap();
-        assert!((later - 0.15).abs() < 0.01, "{later}");
+        assert!((later - 0.075).abs() < 0.005, "{later}");
     }
 
     #[test]

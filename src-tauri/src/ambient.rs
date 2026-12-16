@@ -1,6 +1,7 @@
 //! Procedural ambient sounds mixed on top of the radio. Everything is synthesized
 //! from noise, so there are no audio files and no licences to track.
 
+use crate::analyzer::{Tap, TapWriter};
 use crate::dsp::{Brown, Gain, OnePole, Pink, Rng, Smoother, Svf, Wander, soft_clip};
 use rodio::{ChannelCount, SampleRate, Source};
 use serde::Serialize;
@@ -272,6 +273,8 @@ pub struct AmbientMix {
     rng: Rng,
     frame: [f32; 2],
     side: usize,
+    tap: Option<TapWriter>,
+    silent: bool,
 }
 
 impl AmbientMix {
@@ -293,13 +296,22 @@ impl AmbientMix {
             rng,
             frame: [0.0; 2],
             side: 0,
+            tap: None,
+            silent: true,
         }
+    }
+
+    /// Also copy the output to `tap` for the spectrum (silence is not copied).
+    pub fn with_tap(mut self, tap: &Tap) -> Self {
+        self.tap = Some(tap.writer(SAMPLE_RATE, 2));
+        self
     }
 
     fn render_frame(&mut self) -> [f32; 2] {
         let master = self.master_smooth.next(self.master.get());
         let mut out = [0.0f32; 2];
-        if master < 1e-5 && self.master.get() == 0.0 {
+        self.silent = master < 1e-5 && self.master.get() == 0.0;
+        if self.silent {
             return out;
         }
         for ch in &mut self.channels {
@@ -323,6 +335,12 @@ impl Iterator for AmbientMix {
     fn next(&mut self) -> Option<f32> {
         if self.side == 0 {
             self.frame = self.render_frame();
+            if !self.silent
+                && let Some(tap) = &mut self.tap
+            {
+                tap.push(self.frame[0]);
+                tap.push(self.frame[1]);
+            }
         }
         let s = self.frame[self.side];
         self.side = (self.side + 1) % 2;

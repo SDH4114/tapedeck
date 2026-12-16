@@ -1,8 +1,11 @@
-//! Live check without the UI: fetch stations and play the first one.
+//! Live check without the UI: fetch stations, play the first one and print
+//! the spectrum every second. Halfway through, the "Бас" EQ preset is applied.
 //! cargo run --example smoke -- [tag | name:<query>] [seconds]
 
 use std::sync::Arc;
 use std::time::Duration;
+use tapedeck_lib::analyzer::Analyzer;
+use tapedeck_lib::eq::{self, EqSettings};
 use tapedeck_lib::player::PlayerHandle;
 use tapedeck_lib::radio;
 
@@ -34,7 +37,27 @@ fn main() -> anyhow::Result<()> {
         }),
     );
     player.play(first);
-    std::thread::sleep(Duration::from_secs(secs));
+    let mut analyzer = Analyzer::new(player.taps());
+    for sec in 0..secs {
+        std::thread::sleep(Duration::from_secs(1));
+        if sec == secs / 2 {
+            let bass = eq::PRESETS
+                .iter()
+                .find(|p| p.id == "bass")
+                .expect("bass preset");
+            player.eq().set(EqSettings {
+                bands_db: bass.bands_db,
+                ..EqSettings::default()
+            });
+            println!("eq: {}", bass.label);
+        }
+        let bars: String = analyzer
+            .frame()
+            .iter()
+            .map(|v| [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][(v * 8.0).round() as usize])
+            .collect();
+        println!("{sec:>3}s |{bars}|");
+    }
     player.stop();
     std::thread::sleep(Duration::from_millis(300));
     Ok(())

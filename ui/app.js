@@ -4,78 +4,136 @@ const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
 
 const ui = {
-  now: $("now"),
-  coverImg: $("cover-img"),
+  cassette: $("cassette"),
+  label: $("label-text"),
+  lcd: $("lcd"),
+  marquee: $("marquee"),
   track: $("track"),
   station: $("station"),
-  fav: $("fav"),
+  tags: $("lcd-tags"),
+  lcdClock: $("lcd-clock"),
+  spectrum: $("spectrum"),
+  prev: $("prev"),
   play: $("play"),
-  playIcon: $("play-icon"),
+  iconPlay: $("icon-play"),
+  iconStop: $("icon-stop"),
+  next: $("next"),
+  fav: $("fav"),
   volume: $("volume"),
   moods: $("moods"),
   search: $("search"),
   list: $("list"),
   empty: $("empty"),
-  showTitle: $("show-title"),
-  quit: $("quit"),
 };
 
 const FAVORITES = "favorites";
+const emptyFavorites = () => t("empty_favorites");
 
 let player = { status: "stopped", station: null, title: null, error: null, volume: 0.7 };
 let favorites = [];
 let lastStation = null;
-let currentView = null;
+let currentMood = null;
+let shownStations = [];
 let requestId = 0;
 
 function isFavorite(station) {
   return !!station && favorites.some((s) => s.id === station.id);
 }
 
-function setCover(img, url) {
-  if (url && url.startsWith("http")) {
-    img.hidden = false;
-    img.src = url;
-    img.onerror = () => {
-      img.hidden = true;
-    };
-  } else {
-    img.hidden = true;
-    img.removeAttribute("src");
-  }
+function shorten(text, max) {
+  return text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text;
+}
+
+// ---- display ----
+
+function setMarquee(text) {
+  if (ui.track.textContent === text) return;
+  ui.track.textContent = text;
+  ui.marquee.classList.remove("scroll");
+  // Measure after layout: scroll only text that does not fit.
+  requestAnimationFrame(() => {
+    if (ui.track.scrollWidth > ui.marquee.clientWidth) {
+      ui.marquee.style.setProperty("--marquee-time", `${Math.max(8, text.length * 0.28)}s`);
+      ui.marquee.classList.add("scroll");
+    }
+  });
 }
 
 function renderNow() {
   const st = player.station || lastStation;
   const active = player.status === "playing" || player.status === "connecting";
-  ui.now.classList.toggle("connecting", player.status === "connecting");
-  ui.now.classList.toggle("error", player.status === "error");
+  const live = player.station && player.status !== "stopped";
 
-  if (player.station && player.status !== "stopped") {
-    ui.track.textContent = player.title || player.station.name;
-    ui.station.textContent =
-      player.status === "error" ? player.error || "Ошибка" : player.title ? player.station.name : "Радио";
-  } else if (st) {
-    ui.track.textContent = st.name;
-    ui.station.textContent = "Остановлено";
+  ui.lcd.classList.toggle("error", player.status === "error");
+  ui.cassette.classList.toggle("playing", player.status === "playing");
+
+  if (live && player.status === "connecting") {
+    setMarquee(t("connecting"));
+  } else if (live && player.status === "error") {
+    setMarquee(t("error"));
+  } else if (live) {
+    setMarquee(player.title || player.station.name);
   } else {
-    ui.track.textContent = "Ничего не играет";
-    ui.station.textContent = "Выбери настроение ниже";
+    setMarquee(st ? t("stopped") : t("no_signal"));
   }
+  // Backend errors are not translated: show them as detail under "Error".
+  const failed = live && player.status === "error" && player.error;
+  ui.station.textContent = failed ? player.error : st ? st.name : t("pick_station");
+  ui.station.title = ui.station.textContent;
+  ui.tags.textContent = st
+    ? [st.codec, st.bitrate ? `${st.bitrate}K` : "", st.country].filter(Boolean).join(" ")
+    : "";
+  ui.label.textContent = st ? shorten(st.name, 26) : t("label_empty");
 
-  setCover(ui.coverImg, st && st.favicon);
-  ui.playIcon.textContent = active ? "■" : "▶";
+  // SVG elements have no .hidden property: set the attribute itself.
+  ui.iconPlay.toggleAttribute("hidden", active);
+  ui.iconStop.toggleAttribute("hidden", !active);
   ui.play.disabled = !st;
-  ui.fav.hidden = !st;
-  ui.fav.textContent = isFavorite(st) ? "♥" : "♡";
+  ui.play.classList.toggle("down", active);
+  ui.fav.disabled = !st;
   ui.fav.classList.toggle("on", isFavorite(st));
+  ui.prev.disabled = ui.next.disabled = shownStations.length === 0;
 
   for (const li of ui.list.children) {
     li.classList.toggle("current", !!player.station && li.dataset.id === player.station.id && active);
   }
 }
 
+// ---- spectrum ----
+
+const ctx = ui.spectrum.getContext("2d");
+let peaks = [];
+
+function drawSpectrum(bars) {
+  const { width: w, height: h } = ui.spectrum;
+  const n = bars.length;
+  const gap = 6;
+  const bw = (w - gap * (n - 1)) / n;
+  const segment = 8;
+  if (peaks.length !== n) peaks = new Array(n).fill(0);
+  ctx.clearRect(0, 0, w, h);
+  for (let i = 0; i < n; i++) {
+    const v = bars[i] / 255;
+    const x = i * (bw + gap);
+    const top = Math.round((v * h) / segment) * segment;
+    // LED-style segments, dim background column first.
+    for (let y = h; y > 0; y -= segment) {
+      const lit = h - y < top;
+      ctx.fillStyle = lit ? (h - y > h * 0.75 ? "#ff7a59" : "#ffb347") : "rgba(255,179,71,0.08)";
+      ctx.fillRect(x, y - segment + 2, bw, segment - 2);
+    }
+    peaks[i] = Math.max(peaks[i] - 0.012, v);
+    if (peaks[i] > 0.02) {
+      ctx.fillStyle = "#ffe2b0";
+      ctx.fillRect(x, h - peaks[i] * h - 2, bw, 3);
+    }
+  }
+}
+
+// ---- stations ----
+
 function renderList(stations, emptyText) {
+  shownStations = stations;
   ui.list.replaceChildren();
   ui.empty.hidden = stations.length > 0;
   ui.empty.textContent = emptyText;
@@ -83,24 +141,19 @@ function renderList(stations, emptyText) {
     const li = document.createElement("li");
     li.dataset.id = s.id;
 
-    const img = document.createElement("img");
-    img.alt = "";
+    let img;
     if (s.favicon && s.favicon.startsWith("http")) {
-      img.src = s.favicon;
+      img = Object.assign(document.createElement("img"), { alt: "", src: s.favicon });
       img.onerror = () => img.replaceWith(Object.assign(document.createElement("span"), { className: "noimg" }));
     } else {
-      img.className = "noimg";
+      img = Object.assign(document.createElement("span"), { className: "noimg" });
     }
 
-    const name = document.createElement("span");
-    name.className = "name";
-    name.textContent = s.name;
-    name.title = s.tags;
-
-    const info = document.createElement("span");
-    info.className = "info";
-    info.textContent = [s.codec, s.bitrate ? `${s.bitrate}k` : "", s.country].filter(Boolean).join(" · ");
-
+    const name = Object.assign(document.createElement("span"), { className: "name", textContent: s.name, title: s.tags });
+    const info = Object.assign(document.createElement("span"), {
+      className: "info",
+      textContent: [s.codec, s.bitrate ? `${s.bitrate}k` : ""].filter(Boolean).join(" "),
+    });
     li.append(img, name, info);
     li.addEventListener("click", () => playStation(s));
     ui.list.append(li);
@@ -108,24 +161,24 @@ function renderList(stations, emptyText) {
   renderNow();
 }
 
-function setActiveTab(id) {
-  currentView = id;
+function setActiveMood(id) {
+  currentMood = id;
   for (const b of ui.moods.children) b.classList.toggle("active", b.dataset.id === id);
 }
 
 async function showMood(id) {
-  setActiveTab(id);
+  setActiveMood(id);
   localStorage.setItem("mood", id);
   ui.search.value = "";
   if (id === FAVORITES) {
-    renderList(favorites, "Пока пусто. Нажми ♡ у играющей станции.");
+    renderList(favorites, emptyFavorites());
     return;
   }
   const req = ++requestId;
-  renderList([], "Загружаю станции…");
+  renderList([], t("loading"));
   try {
     const stations = await invoke("stations", { mood: id });
-    if (req === requestId) renderList(stations, "Станций не нашлось");
+    if (req === requestId) renderList(stations, t("no_stations"));
   } catch (e) {
     if (req === requestId) renderList([], String(e));
   }
@@ -136,17 +189,16 @@ function onSearchInput() {
   clearTimeout(searchTimer);
   const q = ui.search.value.trim();
   if (!q) {
-    if (currentView === null) showMood(FAVORITES);
-    else showMood(currentView);
+    showMood(currentMood || FAVORITES);
     return;
   }
   searchTimer = setTimeout(async () => {
-    setActiveTab(null);
+    setActiveMood(null);
     const req = ++requestId;
-    renderList([], "Ищу…");
+    renderList([], t("searching"));
     try {
       const stations = await invoke("search", { query: q });
-      if (req === requestId) renderList(stations, "Ничего не нашлось");
+      if (req === requestId) renderList(stations, t("nothing_found"));
     } catch (e) {
       if (req === requestId) renderList([], String(e));
     }
@@ -158,14 +210,93 @@ async function playStation(station) {
   await invoke("play", { station });
 }
 
-// ---- Focus: pomodoro and sleep timer ----
+// Next or previous station in the list on screen, wrapping around.
+function stepStation(delta) {
+  if (!shownStations.length) return;
+  const current = player.station || lastStation;
+  const i = current ? shownStations.findIndex((s) => s.id === current.id) : -1;
+  const next = i < 0 ? (delta > 0 ? 0 : shownStations.length - 1) : (i + delta + shownStations.length) % shownStations.length;
+  playStation(shownStations[next]);
+}
 
-const PHASE_LABELS = {
-  idle: "Готов к фокусу",
-  focus: "Фокус",
-  short_break: "Перерыв",
-  long_break: "Длинный перерыв",
-};
+// ---- equalizer ----
+
+let eq = null;
+
+function bandLabel(hz) {
+  return hz >= 1000 ? `${hz / 1000}K` : String(hz);
+}
+
+function dbLabel(db) {
+  return (db > 0 ? "+" : "") + (Number.isInteger(db) ? db : db.toFixed(1));
+}
+
+function renderEq() {
+  $("eq-on").checked = eq.settings.enabled;
+  $("eq-sliders").classList.toggle("off", !eq.settings.enabled);
+  const values = [eq.settings.preamp_db, ...eq.settings.bands_db];
+  [...$("eq-sliders").children].forEach((band, i) => {
+    const input = band.querySelector("input");
+    if (document.activeElement !== input) input.value = values[i];
+    band.querySelector(".db").textContent = dbLabel(values[i]);
+  });
+  for (const b of $("eq-presets").children) {
+    const p = eq.presets.find((x) => x.id === b.dataset.id);
+    b.classList.toggle("active", p.bands_db.every((v, i) => v === eq.settings.bands_db[i]));
+  }
+}
+
+function sendEq() {
+  invoke("set_eq", { settings: eq.settings });
+  renderEq();
+}
+
+async function setupEq() {
+  eq = await invoke("eq_info");
+  const container = $("eq-sliders");
+  const labels = ["PRE", ...eq.bands_hz.map(bandLabel)];
+  labels.forEach((label, i) => {
+    const band = Object.assign(document.createElement("div"), { className: i === 0 ? "band pre" : "band" });
+    const db = Object.assign(document.createElement("span"), { className: "db" });
+    const input = Object.assign(document.createElement("input"), {
+      type: "range",
+      min: -eq.max_db,
+      max: eq.max_db,
+      step: 0.5,
+    });
+    input.addEventListener("input", () => {
+      const v = Number(input.value);
+      if (i === 0) eq.settings.preamp_db = v;
+      else eq.settings.bands_db[i - 1] = v;
+      sendEq();
+    });
+    // Double click puts a band back to 0 dB.
+    input.addEventListener("dblclick", () => {
+      input.value = 0;
+      input.dispatchEvent(new Event("input"));
+    });
+    const hz = Object.assign(document.createElement("span"), { className: "hz", textContent: label });
+    band.append(db, input, hz);
+    container.append(band);
+  });
+  for (const p of eq.presets) {
+    const b = Object.assign(document.createElement("button"), { textContent: t(`preset_${p.id}`, {}, p.label) });
+    b.dataset.id = p.id;
+    b.addEventListener("click", () => {
+      eq.settings.bands_db = [...p.bands_db];
+      sendEq();
+    });
+    $("eq-presets").append(b);
+  }
+  $("eq-on").addEventListener("change", () => {
+    eq.settings.enabled = $("eq-on").checked;
+    sendEq();
+  });
+  renderEq();
+}
+
+// ---- focus: pomodoro and sleep timer ----
+
 const SLEEP_CHOICES = [0, 15, 30, 45, 60, 90];
 
 const focusUi = {
@@ -176,7 +307,12 @@ const focusUi = {
   toggle: $("focus-toggle"),
   skip: $("focus-skip"),
   reset: $("focus-reset"),
-  cfg: { focus_min: $("cfg-focus"), short_break_min: $("cfg-short"), long_break_min: $("cfg-long"), long_break_every: $("cfg-every") },
+  cfg: {
+    focus_min: $("cfg-focus"),
+    short_break_min: $("cfg-short"),
+    long_break_min: $("cfg-long"),
+    long_break_every: $("cfg-every"),
+  },
   sleepLeft: $("sleep-left"),
   sleepChips: $("sleep-chips"),
 };
@@ -196,16 +332,19 @@ function renderFocus(state) {
   focus = state;
   const idle = state.phase === "idle";
   const isBreak = state.phase === "short_break" || state.phase === "long_break";
+  const time = clock(state.remaining_secs);
 
-  focusUi.phase.textContent = PHASE_LABELS[state.phase] + (!idle && !state.running ? " · пауза" : "");
+  focusUi.phase.textContent = t(`phase_${state.phase}`) + (!idle && !state.running ? ` · ${t("paused")}` : "");
   focusUi.phase.classList.toggle("focus", state.phase === "focus");
   focusUi.phase.classList.toggle("break", isBreak);
-  focusUi.clock.textContent = clock(state.remaining_secs);
+  focusUi.clock.textContent = time;
   focusUi.clock.classList.toggle("paused", !idle && !state.running);
-  focusUi.toggle.textContent = idle ? "Старт" : state.running ? "Пауза" : "Продолжить";
+  focusUi.toggle.textContent = t(idle ? "start" : state.running ? "pause" : "resume");
   focusUi.skip.disabled = idle;
   focusUi.badge.hidden = idle;
-  focusUi.badge.textContent = idle ? "" : clock(state.remaining_secs);
+  focusUi.badge.textContent = idle ? "" : time;
+  ui.lcdClock.hidden = idle;
+  ui.lcdClock.textContent = idle ? "" : (isBreak ? "☕ " : "● ") + time;
 
   if (!prev || prev.done !== state.done || prev.config.long_break_every !== state.config.long_break_every) {
     focusUi.rounds.replaceChildren(
@@ -224,16 +363,17 @@ function renderFocus(state) {
 
   const left = state.sleep_remaining_secs;
   if (left == null) sleepChoice = 0;
-  focusUi.sleepLeft.textContent = left == null ? "" : `выключу через ${clock(left)}`;
+  focusUi.sleepLeft.textContent = left == null ? "" : t("sleep_in", { t: clock(left) });
   for (const b of focusUi.sleepChips.children) b.classList.toggle("active", Number(b.dataset.min) === sleepChoice);
 }
 
 function setupFocus() {
   for (const min of SLEEP_CHOICES) {
-    const b = document.createElement("button");
+    const b = Object.assign(document.createElement("button"), {
+      textContent: min ? String(min) : t("off"),
+      title: min ? t("sleep_after", { n: min }) : t("no_sleep"),
+    });
     b.dataset.min = min;
-    b.textContent = min ? String(min) : "Выкл";
-    b.title = min ? `Выключить через ${min} мин` : "Без таймера сна";
     b.addEventListener("click", async () => {
       sleepChoice = min;
       renderFocus(await invoke("set_sleep", { minutes: min }));
@@ -253,7 +393,7 @@ function setupFocus() {
   }
 }
 
-// ---- Ambient mixer ----
+// ---- ambient mixer ----
 
 const ambientUi = { on: $("ambient-on"), sliders: $("ambient-sliders"), dot: $("ambient-dot") };
 
@@ -267,8 +407,7 @@ async function setupAmbient(settings) {
   const sounds = await invoke("ambient_sounds");
   for (const sound of sounds) {
     const label = document.createElement("label");
-    const name = document.createElement("span");
-    name.textContent = sound.label;
+    const name = Object.assign(document.createElement("span"), { textContent: t(`sound_${sound.id}`, {}, sound.label) });
     const slider = Object.assign(document.createElement("input"), { type: "range", min: 0, max: 100 });
     slider.value = Math.round((settings.ambient_levels[sound.id] || 0) * 100);
     slider.addEventListener("input", () => {
@@ -295,22 +434,35 @@ async function setupAmbient(settings) {
   renderAmbientState();
 }
 
-// ---- View switching ----
+// ---- views ----
 
-// The popover is rebuilt on every open; these keep it where the user left it.
+// The window is rebuilt after it is closed; this keeps the tab the user left.
 function showView(name) {
   localStorage.setItem("view", name);
   for (const b of $("tabs").children) b.classList.toggle("active", b.dataset.view === name);
-  for (const v of ["radio", "focus", "ambient"]) $(`view-${v}`).hidden = v !== name;
+  for (const v of ["radio", "eq", "focus", "ambient"]) $(`view-${v}`).hidden = v !== name;
+}
+
+// Changing the language reloads the page: all state comes back from the backend.
+function setupLanguage() {
+  const select = $("lang");
+  for (const l of LANGS) select.append(Object.assign(document.createElement("option"), { value: l.id, textContent: l.name }));
+  select.value = lang;
+  // The tray menu is drawn by the backend; tell it the language too.
+  invoke("set_language", { lang }).catch(() => {});
+  select.addEventListener("change", () => {
+    localStorage.setItem("lang", select.value);
+    location.reload();
+  });
+  applyStaticStrings();
 }
 
 async function init() {
+  setupLanguage();
   const moods = await invoke("moods");
-  const tabs = [{ id: FAVORITES, label: "Избранное" }, ...moods];
-  for (const m of tabs) {
-    const b = document.createElement("button");
+  for (const m of [{ id: FAVORITES, label: t("favorites") }, ...moods]) {
+    const b = Object.assign(document.createElement("button"), { textContent: t(`mood_${m.id}`, {}, m.label) });
     b.dataset.id = m.id;
-    b.textContent = m.label;
     b.addEventListener("click", () => showMood(m.id));
     ui.moods.append(b);
   }
@@ -319,13 +471,13 @@ async function init() {
   favorites = settings.favorites;
   lastStation = settings.last_station;
   ui.volume.value = Math.round(settings.volume * 100);
-  ui.showTitle.checked = settings.show_title;
 
   for (const b of $("tabs").children) b.addEventListener("click", () => showView(b.dataset.view));
   setupFocus();
   renderFocus(await invoke("focus_state"));
   await listen("focus-state", (event) => renderFocus(event.payload));
   await setupAmbient(settings);
+  await setupEq();
 
   player = await invoke("player_state");
   await listen("player-state", (event) => {
@@ -333,24 +485,31 @@ async function init() {
     if (player.station) lastStation = player.station;
     renderNow();
   });
+  await listen("spectrum", (event) => drawSpectrum(event.payload));
+  drawSpectrum(new Array(24).fill(0));
 
   ui.play.addEventListener("click", () => invoke("toggle"));
+  ui.prev.addEventListener("click", () => stepStation(-1));
+  ui.next.addEventListener("click", () => stepStation(1));
   ui.volume.addEventListener("input", () => invoke("set_volume", { volume: ui.volume.value / 100 }));
   ui.fav.addEventListener("click", async () => {
     const st = player.station || lastStation;
     if (!st) return;
     favorites = await invoke("toggle_favorite", { station: st });
-    if (currentView === FAVORITES) renderList(favorites, "Пока пусто. Нажми ♡ у играющей станции.");
+    if (currentMood === FAVORITES) renderList(favorites, emptyFavorites());
     renderNow();
   });
   ui.search.addEventListener("input", onSearchInput);
-  ui.showTitle.addEventListener("change", () => invoke("set_show_title", { show: ui.showTitle.checked }));
-  ui.quit.addEventListener("click", () => invoke("quit"));
   document.addEventListener("keydown", (e) => {
-    // Inputs and buttons handle space themselves.
-    if (e.key === " " && !["INPUT", "BUTTON"].includes(document.activeElement.tagName)) {
+    // Inputs and buttons handle their own keys.
+    if (["INPUT", "BUTTON"].includes(document.activeElement.tagName)) return;
+    if (e.key === " ") {
       e.preventDefault();
       invoke("toggle");
+    } else if (e.key === "ArrowRight") {
+      stepStation(1);
+    } else if (e.key === "ArrowLeft") {
+      stepStation(-1);
     }
   });
 
@@ -361,6 +520,6 @@ async function init() {
 }
 
 init().catch((e) => {
-  ui.track.textContent = "Ошибка запуска";
+  ui.track.textContent = t("startup_error");
   ui.station.textContent = String(e);
 });

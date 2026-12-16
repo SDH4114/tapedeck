@@ -7,77 +7,148 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <section class="now" id="now">
-      <div class="cover" id="cover"><img id="cover-img" alt="" hidden /></div>
-      <div class="meta">
-        <div class="track" id="track">Ничего не играет</div>
-        <div class="station" id="station">Выбери настроение ниже</div>
-      </div>
-      <button class="fav" id="fav" title="В избранное" hidden>♡</button>
-      <button class="play" id="play" title="Играть / стоп" aria-label="Играть">
-        <span id="play-icon">▶</span>
-      </button>
-    </section>
+    <header class="titlebar" data-tauri-drag-region>
+      <select class="lang" id="lang" data-i18n-title="language"></select>
+      <span class="brand" data-tauri-drag-region>tapedeck<em data-tauri-drag-region>C-90</em></span>
+    </header>
 
-    <div class="volume">
-      <span aria-hidden="true">🔈︎</span>
-      <input type="range" id="volume" min="0" max="100" value="70" aria-label="Громкость" />
-    </div>
+    <section class="deck">
+      <svg class="cassette" id="cassette" viewBox="0 0 400 210" aria-hidden="true" data-tauri-drag-region>
+        <defs>
+          <clipPath id="window-clip"><rect x="92" y="92" width="216" height="62" rx="10" /></clipPath>
+        </defs>
+        <rect x="6" y="6" width="388" height="198" rx="16" class="shell" />
+        <circle cx="22" cy="22" r="4" class="screw" />
+        <circle cx="378" cy="22" r="4" class="screw" />
+        <circle cx="22" cy="188" r="4" class="screw" />
+        <circle cx="378" cy="188" r="4" class="screw" />
+        <rect x="30" y="20" width="340" height="150" rx="8" class="label" />
+        <rect x="30" y="20" width="340" height="44" rx="8" class="label-top" />
+        <text x="200" y="50" class="label-text" id="label-text" text-anchor="middle"></text>
+        <rect x="30" y="66" width="340" height="7" class="stripe s1" />
+        <rect x="30" y="73" width="340" height="7" class="stripe s2" />
+        <rect x="30" y="80" width="340" height="7" class="stripe s3" />
+        <text x="44" y="164" class="label-side">A</text>
+        <text x="356" y="164" class="label-side" text-anchor="end">90</text>
+        <rect x="92" y="92" width="216" height="62" rx="10" class="window" />
+        <g clip-path="url(#window-clip)">
+          <circle cx="146" cy="123" r="40" class="tape-pack" />
+          <circle cx="254" cy="123" r="28" class="tape-pack" />
+        </g>
+        <g class="reel">
+          <circle cx="146" cy="123" r="17" class="hub" />
+          <circle cx="146" cy="123" r="7" class="hub-hole" />
+          <rect x="144" y="106" width="4" height="7" class="tooth" />
+          <rect x="144" y="133" width="4" height="7" class="tooth" />
+          <rect x="129" y="121" width="7" height="4" class="tooth" />
+          <rect x="156" y="121" width="7" height="4" class="tooth" />
+        </g>
+        <g class="reel">
+          <circle cx="254" cy="123" r="17" class="hub" />
+          <circle cx="254" cy="123" r="7" class="hub-hole" />
+          <rect x="252" y="106" width="4" height="7" class="tooth" />
+          <rect x="252" y="133" width="4" height="7" class="tooth" />
+          <rect x="237" y="121" width="7" height="4" class="tooth" />
+          <rect x="264" y="121" width="7" height="4" class="tooth" />
+        </g>
+        <path d="M110 204 L128 174 H272 L290 204 Z" class="bridge" />
+        <circle cx="160" cy="190" r="5" class="hole" />
+        <circle cx="240" cy="190" r="5" class="hole" />
+      </svg>
+
+      <div class="lcd" id="lcd">
+        <div class="lcd-row">
+          <div class="marquee" id="marquee"><span id="track"></span></div>
+          <div class="lcd-clock" id="lcd-clock" hidden></div>
+        </div>
+        <div class="lcd-row small">
+          <span class="lcd-station" id="station"></span>
+          <span class="lcd-tags" id="lcd-tags"></span>
+        </div>
+        <canvas class="spectrum" id="spectrum" width="760" height="92"></canvas>
+      </div>
+
+      <div class="transport">
+        <button class="key" id="prev" data-i18n-title="prev">
+          <svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z" /></svg>
+        </button>
+        <button class="key play" id="play" data-i18n-title="play">
+          <svg viewBox="0 0 24 24" id="icon-play"><path d="M7 4v16l13-8z" /></svg>
+          <svg viewBox="0 0 24 24" id="icon-stop" hidden><path d="M6 6h12v12H6z" /></svg>
+        </button>
+        <button class="key" id="next" data-i18n-title="next">
+          <svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z" /></svg>
+        </button>
+        <button class="key fav" id="fav" data-i18n-title="fav">
+          <svg viewBox="0 0 24 24">
+            <path d="M12 20s-7-4.4-9.2-9C1.4 8 3.2 4.5 6.6 4.5c2 0 3.4 1.1 4.4 2.6.5.8 1.5.8 2 0 1-1.5 2.4-2.6 4.4-2.6 3.4 0 5.2 3.5 3.8 6.5C19 15.6 12 20 12 20z" />
+          </svg>
+        </button>
+        <label class="volume">
+          <span>VOL</span>
+          <input type="range" id="volume" min="0" max="100" value="70" data-i18n-title="volume" />
+        </label>
+      </div>
+    </section>
 
     <nav class="tabs" id="tabs">
-      <button data-view="radio" class="active">Радио</button>
-      <button data-view="focus">Фокус<span class="badge" id="focus-badge" hidden></span></button>
-      <button data-view="ambient">Шумы<span class="dot" id="ambient-dot" hidden></span></button>
+      <button data-view="radio" class="active" data-i18n="tab_radio"></button>
+      <button data-view="eq" data-i18n="tab_eq"></button>
+      <button data-view="focus"><span data-i18n="tab_focus"></span><span class="badge" id="focus-badge" hidden></span></button>
+      <button data-view="ambient"><span data-i18n="tab_ambient"></span><span class="dot" id="ambient-dot" hidden></span></button>
     </nav>
 
-    <section class="view" id="view-radio">
-      <nav class="moods" id="moods"></nav>
-      <input class="search" id="search" type="search" placeholder="Поиск станции по названию" />
-      <ul class="list" id="list"></ul>
-      <div class="empty" id="empty" hidden></div>
-    </section>
+    <main class="panel">
+      <section class="view" id="view-radio">
+        <nav class="moods" id="moods"></nav>
+        <input class="search" id="search" type="search" data-i18n-placeholder="search" />
+        <ul class="list" id="list"></ul>
+        <div class="empty" id="empty" hidden></div>
+      </section>
 
-    <section class="view" id="view-focus" hidden>
-      <div class="timer">
-        <div class="phase" id="phase">Готов к фокусу</div>
-        <div class="clock" id="clock">25:00</div>
-        <div class="rounds" id="rounds"></div>
-      </div>
-      <div class="controls">
-        <button class="primary" id="focus-toggle">Старт</button>
-        <button id="focus-skip">Пропустить</button>
-        <button id="focus-reset">Сброс</button>
-      </div>
-      <div class="durations">
-        <label>Фокус<input type="number" id="cfg-focus" min="1" max="180" /></label>
-        <label>Перерыв<input type="number" id="cfg-short" min="1" max="60" /></label>
-        <label>Длинный<input type="number" id="cfg-long" min="1" max="90" /></label>
-        <label>До длинного<input type="number" id="cfg-every" min="1" max="12" /></label>
-      </div>
-      <div class="hint">Минуты; «до длинного» — сколько фокусов до длинного перерыва. На перерыве радио притихает.</div>
-      <div class="sleep">
-        <div class="sleep-head">
-          <span>Таймер сна</span>
-          <span class="sleep-left" id="sleep-left"></span>
+      <section class="view" id="view-eq" hidden>
+        <div class="eq-head">
+          <label class="switch"><input type="checkbox" id="eq-on" /><span data-i18n="tab_eq"></span></label>
+          <div class="chips" id="eq-presets"></div>
         </div>
-        <div class="chips" id="sleep-chips"></div>
-      </div>
-    </section>
+        <div class="eq" id="eq-sliders"></div>
+        <div class="hint" data-i18n="eq_hint"></div>
+      </section>
 
-    <section class="view" id="view-ambient" hidden>
-      <label class="switch">
-        <input type="checkbox" id="ambient-on" />
-        <span>Шумы поверх радио</span>
-      </label>
-      <div class="sliders" id="ambient-sliders"></div>
-      <div class="hint">Звуки генерируются на лету, без записей.</div>
-    </section>
+      <section class="view" id="view-focus" hidden>
+        <div class="timer">
+          <div class="phase" id="phase"></div>
+          <div class="clock" id="clock">25:00</div>
+          <div class="rounds" id="rounds"></div>
+        </div>
+        <div class="controls">
+          <button class="primary" id="focus-toggle"></button>
+          <button id="focus-skip" data-i18n="skip"></button>
+          <button id="focus-reset" data-i18n="reset"></button>
+        </div>
+        <div class="durations">
+          <label><span data-i18n="cfg_focus"></span><input type="number" id="cfg-focus" min="1" max="180" /></label>
+          <label><span data-i18n="cfg_short"></span><input type="number" id="cfg-short" min="1" max="60" /></label>
+          <label><span data-i18n="cfg_long"></span><input type="number" id="cfg-long" min="1" max="90" /></label>
+          <label><span data-i18n="cfg_every"></span><input type="number" id="cfg-every" min="1" max="12" /></label>
+        </div>
+        <div class="sleep">
+          <div class="sleep-head">
+            <span data-i18n="sleep_timer"></span>
+            <span class="sleep-left" id="sleep-left"></span>
+          </div>
+          <div class="chips wide" id="sleep-chips"></div>
+        </div>
+      </section>
 
-    <footer>
-      <label><input type="checkbox" id="show-title" /> Название в меню-баре</label>
-      <button class="link" id="quit">Выйти</button>
-    </footer>
+      <section class="view" id="view-ambient" hidden>
+        <label class="switch"><input type="checkbox" id="ambient-on" /><span data-i18n="ambient_on"></span></label>
+        <div class="sliders" id="ambient-sliders"></div>
+        <div class="hint" data-i18n="ambient_hint"></div>
+      </section>
+    </main>
 
+    <script src="i18n.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

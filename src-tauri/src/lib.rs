@@ -1,40 +1,34 @@
 pub mod ambient;
+pub mod analyzer;
 pub mod dsp;
+pub mod eq;
 pub mod focus;
 pub mod icy;
 mod media;
 pub mod player;
 pub mod radio;
 mod store;
+mod tray;
+mod window;
 
 use ambient::{ChimeKind, Sound};
+use analyzer::{Analyzer, N_BANDS};
+use eq::{EqSettings, Preset};
 use focus::{FocusState, Phase, Pomodoro, PomodoroConfig, SleepTimer};
 use media::Media;
-use player::{PlayerHandle, PlayerState, Status};
+use player::{PlayerHandle, PlayerState};
 use radio::{Mood, Station};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use store::{Settings, Store};
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::window::Color;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_positioner::{Position, WindowExt};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+use window::WindowGeometry;
 
-const TRAY_ID: &str = "main";
-const TITLE_MAX_CHARS: usize = 32;
 const FOCUS_TICK: Duration = Duration::from_millis(250);
-const POPOVER: &str = "main";
-/// A tray click this soon after the popover closed is the click that closed it.
-const REOPEN_GUARD: Duration = Duration::from_millis(300);
-
-/// When the popover was last closed. The popover is created on open and destroyed
-/// on close, so WebKit's processes don't hold memory while it is hidden.
-#[derive(Default)]
-struct Popover {
-    closed_at: Mutex<Option<Instant>>,
-}
+/// About 30 frames per second for the spectrum while the window is open.
+const SPECTRUM_FRAME: Duration = Duration::from_millis(33);
 
 struct Timers {
     pomodoro: Pomodoro,
@@ -57,6 +51,18 @@ impl AppState {
             log::error!("save settings: {e}");
         }
         s.clone()
+    }
+
+    /// Keeps the window's place in memory; `persist` also writes it to disk.
+    /// Moves and resizes only update memory, closing and quitting save.
+    fn remember_window(&self, geometry: Option<WindowGeometry>, persist: bool) {
+        let mut s = self.settings.lock().unwrap();
+        if geometry.is_some() {
+            s.window = geometry;
+        }
+        if persist && let Err(e) = self.store.save(&s) {
+            log::error!("save settings: {e}");
+        }
     }
 
     fn focus_state(&self) -> FocusState {
@@ -190,12 +196,6 @@ fn toggle_favorite(station: Station, state: tauri::State<'_, AppState>) -> Vec<S
 }
 
 #[tauri::command]
-fn set_show_title(show: bool, app: AppHandle, state: tauri::State<'_, AppState>) {
-    state.change_settings(|s| s.show_title = show);
-    update_tray(&app);
-}
-
-#[tauri::command]
 fn focus_state(state: tauri::State<'_, AppState>) -> FocusState {
     state.focus_state()
 }
@@ -205,6 +205,7 @@ fn focus_changed(app: &AppHandle, state: &AppState) -> FocusState {
     state.apply_gains();
     let snap = state.focus_state();
     let _ = app.emit("focus-state", &snap);
+    set_dock_badge(app, badge_text(&snap));
     update_tray(app);
     snap
 }
@@ -287,158 +288,174 @@ fn set_ambient_on(on: bool, state: tauri::State<'_, AppState>) {
     state.apply_gains();
 }
 
+#[derive(Serialize)]
+struct EqInfo {
+    bands_hz: [f32; 10],
+    max_db: f32,
+    presets: &'static [Preset],
+    settings: EqSettings,
+}
+
+#[tauri::command]
+fn eq_info(state: tauri::State<'_, AppState>) -> EqInfo {
+    EqInfo {
+        bands_hz: eq::BANDS_HZ,
+        max_db: eq::MAX_DB,
+        presets: eq::PRESETS,
+        settings: state.player.eq().get(),
+    }
+}
+
+#[tauri::command]
+async fn set_eq(
+    settings: EqSettings,
+    state: tauri::State<'_, AppState>,
+) -> Result<EqSettings, String> {
+    let settings = settings.sanitized();
+    state.player.eq().set(settings.clone());
+    state.change_settings(|s| s.eq = settings.clone());
+    Ok(settings)
+}
+
+#[tauri::command]
+fn set_language(
+    lang: String,
+    state: tauri::State<'_, AppState>,
+    menu: tauri::State<'_, tray::TrayMenu>,
+) {
+    menu.set_language(&lang);
+    state.change_settings(|s| s.lang = Some(lang));
+}
+
 #[tauri::command]
 fn quit(app: AppHandle) {
     app.exit(0);
 }
 
-fn shorten(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
+/// Dock badge: the pomodoro clock while a session is set, nothing when idle.
+fn badge_text(focus: &FocusState) -> Option<String> {
+    if focus.phase == Phase::Idle {
+        return None;
+    }
+    let clock = focus::clock(focus.remaining_secs);
+    Some(if focus.running {
+        clock
     } else {
-        let cut: String = s.chars().take(max - 1).collect();
-        format!("{}…", cut.trim_end())
-    }
+        format!("‖ {clock}")
+    })
 }
 
-fn now_playing_text(state: &PlayerState) -> Option<String> {
-    let station = state.station.as_ref()?;
-    match state.status {
-        Status::Playing => Some(state.title.clone().unwrap_or_else(|| station.name.clone())),
-        Status::Connecting => Some(format!("{} · подключение", station.name)),
-        Status::Error => Some(format!("{} · ошибка", station.name)),
-        Status::Stopped => None,
-    }
-}
-
-/// Menu bar text: the pomodoro timer when one is set, then the track if enabled.
-fn tray_title(player: &PlayerState, show_title: bool, focus: &FocusState) -> Option<String> {
-    let timer = (focus.phase != Phase::Idle).then(|| {
-        let mark = if !focus.running {
-            "‖"
-        } else if focus.phase.is_break() {
-            "○"
-        } else {
-            "●"
+#[cfg(target_os = "macos")]
+fn set_dock_badge(app: &AppHandle, text: Option<String>) {
+    let _ = app.run_on_main_thread(move || {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSApplication;
+        use objc2_foundation::NSString;
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
         };
-        format!("{mark} {}", focus::clock(focus.remaining_secs))
+        let label = text.as_deref().map(NSString::from_str);
+        NSApplication::sharedApplication(mtm)
+            .dockTile()
+            .setBadgeLabel(label.as_deref());
     });
-    let track = now_playing_text(player)
-        .filter(|_| show_title)
-        .map(|t| shorten(&t, TITLE_MAX_CHARS));
-    match (timer, track) {
-        (Some(a), Some(b)) => Some(format!("{a} · {b}")),
-        (a, b) => a.or(b),
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_dock_badge(_app: &AppHandle, _text: Option<String>) {}
+
+fn open_window(app: &AppHandle) {
+    let saved = app
+        .try_state::<AppState>()
+        .and_then(|state| state.settings.lock().unwrap().window);
+    if let Err(e) = window::open(app, saved) {
+        log::error!("open window: {e}");
     }
+}
+
+fn toggle_playback(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let last = state.settings.lock().unwrap().last_station.clone();
+    state.player.toggle(last);
 }
 
 fn update_tray(app: &AppHandle) {
-    let (Some(tray), Some(state)) = (app.tray_by_id(TRAY_ID), app.try_state::<AppState>()) else {
-        return;
-    };
-    let player = state.player.state();
-    let show_title = state.settings.lock().unwrap().show_title;
-    let focus = state.focus_state();
-    let text = now_playing_text(&player);
-    let _ = tray.set_tooltip(Some(text.as_deref().unwrap_or("Tapedeck")));
-    let _ = tray.set_title(tray_title(&player, show_title, &focus));
-}
-
-fn close_popover(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window(POPOVER) {
-        *app.state::<Popover>().closed_at.lock().unwrap() = Some(Instant::now());
-        let _ = win.destroy();
+    if let Some(state) = app.try_state::<AppState>() {
+        tray::update(app, &state.player.state(), &state.focus_state());
     }
 }
 
-fn open_popover(app: &AppHandle, position: Position) -> tauri::Result<()> {
-    let win = WebviewWindowBuilder::new(app, POPOVER, WebviewUrl::App("index.html".into()))
-        .title("Tapedeck")
-        .inner_size(340.0, 520.0)
-        .resizable(false)
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .visible(false)
-        // Same as the page background, so there is no white flash while it loads.
-        .background_color(Color(0x1d, 0x1a, 0x22, 0xff))
-        .build()?;
-    let _ = win.move_window(position);
-    win.show()?;
-    win.set_focus()?;
-    Ok(())
+/// Spectrum bars as bytes (0..=255) for a cheap event payload.
+fn quantize(levels: &[f32; N_BANDS]) -> Vec<u8> {
+    levels
+        .iter()
+        .map(|l| (l.clamp(0.0, 1.0) * 255.0).round() as u8)
+        .collect()
 }
 
-fn toggle_window(app: &AppHandle) {
-    if app.get_webview_window(POPOVER).is_some() {
-        close_popover(app);
-        return;
-    }
-    let just_closed = app
-        .state::<Popover>()
-        .closed_at
-        .lock()
-        .unwrap()
-        .is_some_and(|t| t.elapsed() < REOPEN_GUARD);
-    if !just_closed && let Err(e) = open_popover(app, Position::TrayCenter) {
-        log::error!("open popover: {e}");
-    }
-}
-
-fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let toggle_item = MenuItem::with_id(app, "toggle", "Играть / Стоп", true, None::<&str>)?;
-    let focus_item =
-        MenuItem::with_id(app, "focus", "Помодоро: старт / пауза", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Выйти из Tapedeck", true, Some("CmdOrCtrl+Q"))?;
-    let menu = Menu::with_items(app, &[&toggle_item, &focus_item, &quit_item])?;
-    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
-
-    TrayIconBuilder::with_id(TRAY_ID)
-        .icon_templated(icon)
-        .tooltip("Tapedeck")
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "toggle" => {
-                let state = app.state::<AppState>();
-                let last = state.settings.lock().unwrap().last_station.clone();
-                state.player.toggle(last);
-            }
-            "focus" => {
-                focus_toggle(app.clone(), app.state::<AppState>());
-            }
-            "quit" => app.exit(0),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            tauri_plugin_positioner::on_tray_event(tray.app_handle(), &event);
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                toggle_window(tray.app_handle());
+fn spawn_spectrum(app: AppHandle, analyzer: Analyzer) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("spectrum".into())
+        .spawn(move || {
+            let mut analyzer = analyzer;
+            let mut was_silent = true;
+            loop {
+                if app.get_webview_window(window::LABEL).is_none() {
+                    // Nobody is looking: no FFTs, and the bars restart from zero.
+                    was_silent = true;
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+                let bars = quantize(&analyzer.frame());
+                let silent = bars.iter().all(|&b| b == 0);
+                if !(silent && was_silent) {
+                    let _ = app.emit("spectrum", &bars);
+                }
+                was_silent = silent;
+                std::thread::sleep(SPECTRUM_FRAME);
             }
         })
-        .build(app)?;
-    Ok(())
+        .map(|_| ())
+}
+
+fn spawn_focus(app: AppHandle) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("focus".into())
+        .spawn(move || {
+            let mut last: Option<FocusState> = None;
+            let mut last_badge: Option<String> = None;
+            loop {
+                std::thread::sleep(FOCUS_TICK);
+                let (snap, sleep_over) = app.state::<AppState>().tick();
+                if sleep_over {
+                    let _ = app.emit("ambient-on", false);
+                }
+                if last.as_ref() != Some(&snap) {
+                    let _ = app.emit("focus-state", &snap);
+                    update_tray(&app);
+                    let badge = badge_text(&snap);
+                    if badge != last_badge {
+                        set_dock_badge(&app, badge.clone());
+                        last_badge = badge;
+                    }
+                    last = Some(snap);
+                }
+            }
+        })
+        .map(|_| ())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_positioner::init())
-        .manage(Popover::default())
         .setup(|app| {
-            #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-
             let store = Store::new(&app.path().app_data_dir()?);
             let loaded = store.load();
             let volume = loaded.volume;
             let pomodoro = loaded.pomodoro;
             let ambient_levels = loaded.ambient_levels.clone();
+            let eq_settings = loaded.eq.clone();
+            let lang = loaded.lang.clone().unwrap_or_else(|| "en".into());
             let settings = Arc::new(Mutex::new(loaded));
 
             let handle = app.handle().clone();
@@ -446,9 +463,9 @@ pub fn run() {
                 volume,
                 Arc::new(move |state: PlayerState| {
                     let _ = handle.emit("player-state", &state);
-                    update_tray(&handle);
                     let h = handle.clone();
                     let _ = handle.run_on_main_thread(move || {
+                        update_tray(&h);
                         if let Some(media) = h.try_state::<Media>() {
                             media.update(&state);
                         }
@@ -463,6 +480,8 @@ pub fn run() {
             for (id, level) in &ambient_levels {
                 player.ambient().set_level(id, *level);
             }
+            player.eq().set(eq_settings);
+            let analyzer = Analyzer::new(player.taps());
             app.manage(AppState {
                 player,
                 settings,
@@ -475,38 +494,41 @@ pub fn run() {
             });
             app.state::<AppState>().apply_gains();
 
-            let handle = app.handle().clone();
-            std::thread::Builder::new()
-                .name("focus".into())
-                .spawn(move || {
-                    let mut last: Option<FocusState> = None;
-                    loop {
-                        std::thread::sleep(FOCUS_TICK);
-                        let (snap, sleep_over) = handle.state::<AppState>().tick();
-                        if sleep_over {
-                            let _ = handle.emit("ambient-on", false);
-                        }
-                        if last.as_ref() != Some(&snap) {
-                            let _ = handle.emit("focus-state", &snap);
-                            update_tray(&handle);
-                            last = Some(snap);
-                        }
-                    }
-                })?;
+            let menu = tray::setup(
+                app.handle(),
+                &lang,
+                tray::Handlers {
+                    open: open_window,
+                    toggle: toggle_playback,
+                },
+            )?;
+            app.manage(menu);
+            update_tray(app.handle());
 
-            setup_tray(app.handle())?;
-
-            // Dev aid: open the popover at launch (there is no tray click to position it by).
-            #[cfg(debug_assertions)]
-            if std::env::var_os("TAPEDECK_SHOW").is_some() {
-                open_popover(app.handle(), Position::TopRight)?;
-            }
+            spawn_focus(app.handle().clone())?;
+            spawn_spectrum(app.handle().clone(), analyzer)?;
+            open_window(app.handle());
             Ok(())
         })
-        .on_window_event(|window, event| {
-            // Behave like a menu bar popover: clicking elsewhere closes it.
-            if let WindowEvent::Focused(false) = event {
-                close_popover(window.app_handle());
+        .on_window_event(|win, event| {
+            if win.label() != window::LABEL {
+                return;
+            }
+            let app = win.app_handle();
+            let Some(state) = app.try_state::<AppState>() else {
+                return;
+            };
+            let geometry = || {
+                app.get_webview_window(window::LABEL)
+                    .and_then(|w| window::geometry(&w))
+            };
+            match event {
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    state.remember_window(geometry(), false)
+                }
+                WindowEvent::CloseRequested { .. } => state.remember_window(geometry(), true),
+                WindowEvent::Destroyed => window::closed(app),
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -520,7 +542,6 @@ pub fn run() {
             player_state,
             settings,
             toggle_favorite,
-            set_show_title,
             focus_state,
             focus_toggle,
             focus_skip,
@@ -530,50 +551,40 @@ pub fn run() {
             ambient_sounds,
             set_ambient_level,
             set_ambient_on,
+            eq_info,
+            set_eq,
+            set_language,
             quit
         ])
         .build(tauri::generate_context!())
         .expect("error while building tapedeck")
-        .run(|_app, event| {
-            // Closing the popover closes the last window; only "Выйти" (code Some) quits.
-            if let RunEvent::ExitRequested {
+        .run(|app, event| match event {
+            // Closing the window keeps the music playing from the menu bar;
+            // Cmd+Q and "quit" still exit (they don't come with `code: None`).
+            RunEvent::ExitRequested {
                 code: None, api, ..
-            } = event
-            {
-                api.prevent_exit();
+            } => api.prevent_exit(),
+            // Quitting with the window open: keep where it was.
+            RunEvent::Exit => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    let geometry = app
+                        .get_webview_window(window::LABEL)
+                        .and_then(|w| window::geometry(&w));
+                    state.remember_window(geometry, true);
+                }
             }
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } => open_window(app),
+            _ => {}
         });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn shorten_keeps_short_and_cuts_long() {
-        assert_eq!(shorten("abc", 5), "abc");
-        assert_eq!(shorten("abcdefgh", 5), "abcd…");
-        assert_eq!(shorten("Джаз радио", 6), "Джаз…");
-    }
-
-    fn player(status: Status, title: Option<&str>) -> PlayerState {
-        PlayerState {
-            status,
-            station: Some(Station {
-                id: "1".into(),
-                name: "Lofi 24/7".into(),
-                url: String::new(),
-                codec: "MP3".into(),
-                bitrate: 128,
-                favicon: String::new(),
-                country: String::new(),
-                tags: String::new(),
-            }),
-            title: title.map(Into::into),
-            error: None,
-            volume: 1.0,
-        }
-    }
 
     fn focus_at(phase: Phase, running: bool, secs: u64) -> FocusState {
         FocusState {
@@ -587,35 +598,27 @@ mod tests {
     }
 
     #[test]
-    fn tray_title_combines_timer_and_track() {
-        let idle = focus_at(Phase::Idle, false, 1500);
-        let playing = player(Status::Playing, Some("Artist - Song"));
-        assert_eq!(tray_title(&playing, false, &idle), None);
+    fn badge_shows_timer_only_while_a_session_is_set() {
+        assert_eq!(badge_text(&focus_at(Phase::Idle, false, 1500)), None);
         assert_eq!(
-            tray_title(&playing, true, &idle).as_deref(),
-            Some("Artist - Song")
+            badge_text(&focus_at(Phase::Focus, true, 1453)).as_deref(),
+            Some("24:13")
         );
+        assert_eq!(
+            badge_text(&focus_at(Phase::ShortBreak, false, 299)).as_deref(),
+            Some("‖ 04:59")
+        );
+    }
 
-        let focus = focus_at(Phase::Focus, true, 1453);
-        assert_eq!(
-            tray_title(&playing, false, &focus).as_deref(),
-            Some("● 24:13")
-        );
-        assert_eq!(
-            tray_title(&playing, true, &focus).as_deref(),
-            Some("● 24:13 · Artist - Song")
-        );
-
-        let brk = focus_at(Phase::ShortBreak, true, 299);
-        assert_eq!(
-            tray_title(&playing, false, &brk).as_deref(),
-            Some("○ 04:59")
-        );
-        let paused = focus_at(Phase::Focus, false, 600);
-        let stopped = player(Status::Stopped, None);
-        assert_eq!(
-            tray_title(&stopped, true, &paused).as_deref(),
-            Some("‖ 10:00")
-        );
+    #[test]
+    fn quantize_maps_and_clamps() {
+        let mut levels = [0.0; N_BANDS];
+        levels[0] = 1.0;
+        levels[1] = 0.5;
+        levels[2] = 2.0;
+        levels[3] = -1.0;
+        let q = quantize(&levels);
+        assert_eq!(&q[..4], &[255, 128, 255, 0]);
+        assert_eq!(q.len(), N_BANDS);
     }
 }

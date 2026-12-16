@@ -1,7 +1,9 @@
 //! Settings and favorites, stored as JSON in the app data folder.
 
+use crate::eq::EqSettings;
 use crate::focus::PomodoroConfig;
 use crate::radio::Station;
+use crate::window::WindowGeometry;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -12,13 +14,16 @@ pub struct Settings {
     pub volume: f32,
     pub favorites: Vec<Station>,
     pub last_station: Option<Station>,
-    /// Show the track title next to the menu bar icon.
-    pub show_title: bool,
     /// Slider position per ambient sound id, 0..1.
     pub ambient_levels: BTreeMap<String, f32>,
     /// Master switch for the ambient mix; levels are kept while it is off.
     pub ambient_on: bool,
     pub pomodoro: PomodoroConfig,
+    pub eq: EqSettings,
+    /// Interface language id from the UI (`ui/i18n.js`), used for the tray menu.
+    pub lang: Option<String>,
+    /// Where the window was when it was last closed, in logical pixels.
+    pub window: Option<WindowGeometry>,
 }
 
 impl Default for Settings {
@@ -27,10 +32,12 @@ impl Default for Settings {
             volume: 0.7,
             favorites: Vec::new(),
             last_station: None,
-            show_title: false,
             ambient_levels: BTreeMap::new(),
             ambient_on: false,
             pomodoro: PomodoroConfig::default(),
+            eq: EqSettings::default(),
+            lang: None,
+            window: None,
         }
     }
 }
@@ -140,10 +147,10 @@ mod tests {
         .unwrap();
         let s = Store::new(&dir).load();
         assert_eq!(s.volume, 0.4);
-        assert!(s.show_title);
         assert!(!s.ambient_on);
         assert!(s.ambient_levels.is_empty());
         assert_eq!(s.pomodoro, PomodoroConfig::default());
+        assert_eq!(s.eq, EqSettings::default());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

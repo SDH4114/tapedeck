@@ -197,9 +197,187 @@ pub fn soft_clip(x: f32) -> f32 {
     x.tanh()
 }
 
+/// Leaves the signal untouched below 0.9 and bends peaks above it under 1.0,
+/// so EQ boosts don't hard-clip while normal levels stay bit-exact.
+pub fn soft_limit(x: f32) -> f32 {
+    const KNEE: f32 = 0.9;
+    let a = x.abs();
+    if a <= KNEE {
+        x
+    } else {
+        x.signum() * (KNEE + (1.0 - KNEE) * ((a - KNEE) / (1.0 - KNEE)).tanh())
+    }
+}
+
+/// RBJ cookbook peaking filter (one band of a graphic equalizer).
+#[derive(Clone, Copy, Debug)]
+pub struct Biquad {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl Biquad {
+    pub fn peaking(freq: f32, q: f32, gain_db: f32, sample_rate: f32) -> Self {
+        // Above ~0.45 of the sample rate the formula breaks down: pass through.
+        if gain_db == 0.0 || freq >= sample_rate * 0.45 {
+            return Self::identity();
+        }
+        let a = 10f32.powf(gain_db / 40.0);
+        let w0 = 2.0 * PI * freq / sample_rate;
+        let alpha = w0.sin() / (2.0 * q);
+        let cos = w0.cos();
+        let a0 = 1.0 + alpha / a;
+        Self {
+            b0: (1.0 + alpha * a) / a0,
+            b1: -2.0 * cos / a0,
+            b2: (1.0 - alpha * a) / a0,
+            a1: -2.0 * cos / a0,
+            a2: (1.0 - alpha / a) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    pub fn identity() -> Self {
+        Self {
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    /// New coefficients, same state: no click when a slider moves.
+    pub fn retune(&mut self, other: Biquad) {
+        let (z1, z2) = (self.z1, self.z2);
+        *self = other;
+        self.z1 = z1;
+        self.z2 = z2;
+    }
+
+    /// Transposed direct form II.
+    pub fn process(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+/// In-place iterative radix-2 FFT. `re.len()` must be a power of two.
+pub fn fft(re: &mut [f32], im: &mut [f32]) {
+    let n = re.len();
+    debug_assert!(n.is_power_of_two() && im.len() == n);
+    let mut j = 0;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j |= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut len = 2;
+    while len <= n {
+        let ang = -2.0 * PI / len as f32;
+        let (wr, wi) = (ang.cos(), ang.sin());
+        for start in (0..n).step_by(len) {
+            let (mut cr, mut ci) = (1.0f32, 0.0f32);
+            for k in 0..len / 2 {
+                let (a, b) = (start + k, start + k + len / 2);
+                let tr = re[b] * cr - im[b] * ci;
+                let ti = re[b] * ci + im[b] * cr;
+                re[b] = re[a] - tr;
+                im[b] = im[a] - ti;
+                re[a] += tr;
+                im[a] += ti;
+                let next = cr * wr - ci * wi;
+                ci = cr * wi + ci * wr;
+                cr = next;
+            }
+        }
+        len <<= 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soft_limit_is_transparent_below_knee_and_bounded_above() {
+        assert_eq!(soft_limit(0.5), 0.5);
+        assert_eq!(soft_limit(-0.9), -0.9);
+        assert!(soft_limit(3.0) <= 1.0 && soft_limit(3.0) > 0.95);
+        assert!(soft_limit(-3.0) >= -1.0);
+        assert!(soft_limit(0.95) > 0.9 && soft_limit(0.95) < 0.95);
+    }
+
+    /// Steady-state gain of a filter for a sine at `freq`.
+    fn gain_at(mut f: Biquad, freq: f32, sr: f32) -> f32 {
+        let n = (sr * 0.5) as usize;
+        let mut peak = 0.0f32;
+        for i in 0..n {
+            let y = f.process((2.0 * PI * freq * i as f32 / sr).sin());
+            if i > n / 2 {
+                peak = peak.max(y.abs());
+            }
+        }
+        peak
+    }
+
+    #[test]
+    fn peaking_boosts_its_band_and_leaves_far_bands() {
+        let sr = 48_000.0;
+        let f = Biquad::peaking(1000.0, 1.41, 12.0, sr);
+        let at_centre = 20.0 * gain_at(f, 1000.0, sr).log10();
+        let far = 20.0 * gain_at(f, 60.0, sr).log10();
+        assert!((at_centre - 12.0).abs() < 0.5, "{at_centre} dB");
+        assert!(far.abs() < 0.5, "{far} dB");
+        let cut = Biquad::peaking(1000.0, 1.41, -12.0, sr);
+        let at_cut = 20.0 * gain_at(cut, 1000.0, sr).log10();
+        assert!((at_cut + 12.0).abs() < 0.5, "{at_cut} dB");
+    }
+
+    #[test]
+    fn peaking_zero_gain_or_too_high_is_identity() {
+        let mut f = Biquad::peaking(1000.0, 1.41, 0.0, 48_000.0);
+        assert_eq!(f.process(0.3), 0.3);
+        let mut g = Biquad::peaking(16_000.0, 1.41, 6.0, 22_050.0);
+        assert_eq!(g.process(0.3), 0.3);
+    }
+
+    #[test]
+    fn fft_finds_a_sine_bin() {
+        let n = 1024;
+        let mut re: Vec<f32> = (0..n)
+            .map(|i| (2.0 * PI * 64.0 * i as f32 / n as f32).sin())
+            .collect();
+        let mut im = vec![0.0; n];
+        fft(&mut re, &mut im);
+        let mags: Vec<f32> = (0..n / 2).map(|k| re[k].hypot(im[k])).collect();
+        let peak = mags
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap()
+            .0;
+        assert_eq!(peak, 64);
+        assert!((mags[64] - n as f32 / 2.0).abs() < 1.0);
+        assert!(mags[10] < 1e-2);
+    }
 
     #[test]
     fn rng_ranges() {
