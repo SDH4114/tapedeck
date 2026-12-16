@@ -4,7 +4,12 @@
 //! audio callback only reads from it, so a slow connection gives a moment of
 //! silence instead of a stalled audio device. Live radio has no real pause:
 //! stopping drops the connection, playing again reconnects.
+//!
+//! The same audio thread also runs the ambient mix and the pomodoro chime, so
+//! they share one output device with the radio.
 
+use crate::ambient::{AmbientControls, AmbientMix, Chime, ChimeKind};
+use crate::dsp::{Gain, Smoother};
 use crate::icy::IcyReader;
 use crate::radio::{self, Station};
 use rodio::{ChannelCount, Decoder, Player, SampleRate, Source};
@@ -18,6 +23,10 @@ use std::time::Duration;
 
 const RECONNECT_ATTEMPTS: u32 = 3;
 const BUFFER_SECONDS: usize = 4;
+/// A stream that sends nothing for this long is treated as dropped and reconnected.
+const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// Radio ducking (breaks, sleep fade) glides over about this many seconds.
+const RADIO_GAIN_GLIDE_S: f32 = 0.7;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -44,6 +53,7 @@ enum Cmd {
     Play(Station),
     Stop,
     Volume(f32),
+    Chime(ChimeKind),
 }
 
 /// Cheap to clone; all clones talk to the same audio thread.
@@ -51,6 +61,8 @@ enum Cmd {
 pub struct PlayerHandle {
     tx: Sender<Cmd>,
     state: Arc<Mutex<PlayerState>>,
+    radio_gain: Gain,
+    ambient: AmbientControls,
 }
 
 impl PlayerHandle {
@@ -63,15 +75,37 @@ impl PlayerHandle {
             volume,
         }));
         let (tx, rx) = mpsc::channel();
+        let radio_gain = Gain::new(1.0);
+        let ambient = AmbientControls::new();
         let shared = Shared {
             state: state.clone(),
             on_change,
+            radio_gain: radio_gain.clone(),
         };
+        let mix = AmbientMix::new(&ambient);
         thread::Builder::new()
             .name("audio".into())
-            .spawn(move || audio_thread(rx, shared))
+            .spawn(move || audio_thread(rx, shared, mix))
             .expect("spawn audio thread");
-        Self { tx, state }
+        Self {
+            tx,
+            state,
+            radio_gain,
+            ambient,
+        }
+    }
+
+    /// Extra radio gain on top of the volume: ducking on breaks, the sleep fade.
+    pub fn set_radio_gain(&self, g: f32) {
+        self.radio_gain.set(g);
+    }
+
+    pub fn ambient(&self) -> &AmbientControls {
+        &self.ambient
+    }
+
+    pub fn chime(&self, kind: ChimeKind) {
+        let _ = self.tx.send(Cmd::Chime(kind));
     }
 
     pub fn play(&self, station: Station) {
@@ -108,6 +142,7 @@ impl PlayerHandle {
 struct Shared {
     state: Arc<Mutex<PlayerState>>,
     on_change: OnChange,
+    radio_gain: Gain,
 }
 
 impl Shared {
@@ -133,7 +168,7 @@ impl Session {
     }
 }
 
-fn audio_thread(rx: Receiver<Cmd>, shared: Shared) {
+fn audio_thread(rx: Receiver<Cmd>, shared: Shared, ambient: AmbientMix) {
     // The device sink must live on this thread for as long as we play.
     let mut sink = match rodio::DeviceSinkBuilder::open_default_sink() {
         Ok(s) => s,
@@ -146,6 +181,8 @@ fn audio_thread(rx: Receiver<Cmd>, shared: Shared) {
         }
     };
     sink.log_on_drop(false);
+    // Always running; it outputs silence and skips work while every level is zero.
+    sink.mixer().add(ambient);
     let mut session: Option<Session> = None;
 
     for cmd in rx {
@@ -180,6 +217,7 @@ fn audio_thread(rx: Receiver<Cmd>, shared: Shared) {
                     s.error = None;
                 });
             }
+            Cmd::Chime(kind) => sink.mixer().add(Chime::new(kind)),
             Cmd::Volume(v) => {
                 if let Some(sess) = &session {
                     sess.player.set_volume(v);
@@ -231,13 +269,10 @@ fn play_once(
     cancel: &AtomicBool,
     shared: &Shared,
 ) -> anyhow::Result<bool> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .user_agent(radio::USER_AGENT)
-        .timeout_connect(Some(Duration::from_secs(8)))
-        .timeout_recv_response(Some(Duration::from_secs(8)))
-        .build()
-        .into();
-    let resp = agent.get(&station.url).header("Icy-MetaData", "1").call()?;
+    let resp = stream_agent(STREAM_READ_TIMEOUT)
+        .get(&station.url)
+        .header("Icy-MetaData", "1")
+        .call()?;
     let metaint = resp
         .headers()
         .get("icy-metaint")
@@ -266,6 +301,12 @@ fn play_once(
         channels,
         rate,
         finished: finished.clone(),
+        smooth: Smoother::new(
+            shared.radio_gain.get(),
+            (rate.get() * u32::from(channels.get())) as f32,
+            RADIO_GAIN_GLIDE_S,
+        ),
+        gain: shared.radio_gain.clone(),
     });
 
     let mut played = false;
@@ -287,6 +328,17 @@ fn play_once(
     }
     finished.store(true, Ordering::SeqCst);
     Ok(played)
+}
+
+/// No total timeout (a stream never ends), but a silent server must not hang us forever.
+fn stream_agent(read_timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .user_agent(radio::USER_AGENT)
+        .timeout_connect(Some(Duration::from_secs(8)))
+        .timeout_recv_response(Some(Duration::from_secs(8)))
+        .timeout_per_read(Some(read_timeout))
+        .build()
+        .into()
 }
 
 fn codec_hint(codec: &str) -> String {
@@ -336,14 +388,17 @@ struct RingSource {
     channels: ChannelCount,
     rate: SampleRate,
     finished: Arc<AtomicBool>,
+    gain: Gain,
+    smooth: Smoother,
 }
 
 impl Iterator for RingSource {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
+        let g = self.smooth.next(self.gain.get());
         match self.consumer.pop() {
-            Ok(s) => Some(s),
+            Ok(s) => Some(s * g),
             Err(_) if self.finished.load(Ordering::SeqCst) => None,
             Err(_) => Some(0.0),
         }
@@ -388,6 +443,8 @@ mod tests {
             channels: NonZero::new(2).unwrap(),
             rate: NonZero::new(44_100).unwrap(),
             finished: finished.clone(),
+            gain: Gain::new(1.0),
+            smooth: Smoother::new(1.0, 88_200.0, 0.7),
         };
         p.push(0.5).unwrap();
         assert_eq!(src.next(), Some(0.5));
@@ -396,6 +453,63 @@ mod tests {
         finished.store(true, Ordering::SeqCst);
         assert_eq!(src.next(), Some(0.25));
         assert_eq!(src.next(), None);
+    }
+
+    #[test]
+    fn ring_source_glides_to_new_gain() {
+        let (mut p, consumer) = rtrb::RingBuffer::new(400_000);
+        let gain = Gain::new(1.0);
+        let mut src = RingSource {
+            consumer,
+            channels: NonZero::new(2).unwrap(),
+            rate: NonZero::new(44_100).unwrap(),
+            finished: Arc::new(AtomicBool::new(false)),
+            gain: gain.clone(),
+            smooth: Smoother::new(1.0, 88_200.0, 0.7),
+        };
+        for _ in 0..400_000 {
+            p.push(1.0).unwrap();
+        }
+        gain.set(0.15);
+        let first = src.next().unwrap();
+        assert!(first > 0.99, "no jump: {first}");
+        // Four seconds is almost six time constants.
+        let later = src.nth(88_200 * 4).unwrap();
+        assert!((later - 0.15).abs() < 0.01, "{later}");
+    }
+
+    #[test]
+    fn stalled_stream_times_out_instead_of_hanging() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        use std::time::Instant;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/stream", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut req = [0u8; 1024];
+            let _ = conn.read(&mut req);
+            conn.write_all(b"HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\n\r\nabc")
+                .unwrap();
+            thread::sleep(Duration::from_secs(3));
+        });
+
+        let resp = stream_agent(Duration::from_millis(300))
+            .get(&url)
+            .call()
+            .unwrap();
+        let mut body = resp.into_body().into_reader();
+        let start = Instant::now();
+        let mut buf = Vec::new();
+        let result = body.read_to_end(&mut buf);
+        assert!(result.is_err(), "stall must surface as an error");
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+        server.join().unwrap();
     }
 
     #[test]

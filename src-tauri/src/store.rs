@@ -1,7 +1,9 @@
 //! Settings and favorites, stored as JSON in the app data folder.
 
+use crate::focus::PomodoroConfig;
 use crate::radio::Station;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -12,6 +14,11 @@ pub struct Settings {
     pub last_station: Option<Station>,
     /// Show the track title next to the menu bar icon.
     pub show_title: bool,
+    /// Slider position per ambient sound id, 0..1.
+    pub ambient_levels: BTreeMap<String, f32>,
+    /// Master switch for the ambient mix; levels are kept while it is off.
+    pub ambient_on: bool,
+    pub pomodoro: PomodoroConfig,
 }
 
 impl Default for Settings {
@@ -21,6 +28,9 @@ impl Default for Settings {
             favorites: Vec::new(),
             last_station: None,
             show_title: false,
+            ambient_levels: BTreeMap::new(),
+            ambient_on: false,
+            pomodoro: PomodoroConfig::default(),
         }
     }
 }
@@ -116,6 +126,24 @@ mod tests {
         std::fs::write(dir.join("settings.json"), r#"{"volume":0.5}"#).unwrap();
         assert_eq!(store.load().volume, 0.5);
         assert!(store.load().favorites.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn phase_one_file_loads_with_new_defaults() {
+        let dir = temp_dir("phase1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"volume":0.4,"favorites":[],"last_station":null,"show_title":true}"#,
+        )
+        .unwrap();
+        let s = Store::new(&dir).load();
+        assert_eq!(s.volume, 0.4);
+        assert!(s.show_title);
+        assert!(!s.ambient_on);
+        assert!(s.ambient_levels.is_empty());
+        assert_eq!(s.pomodoro, PomodoroConfig::default());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

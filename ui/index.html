@@ -24,12 +24,54 @@
       <input type="range" id="volume" min="0" max="100" value="70" aria-label="Громкость" />
     </div>
 
-    <nav class="moods" id="moods"></nav>
+    <nav class="tabs" id="tabs">
+      <button data-view="radio" class="active">Радио</button>
+      <button data-view="focus">Фокус<span class="badge" id="focus-badge" hidden></span></button>
+      <button data-view="ambient">Шумы<span class="dot" id="ambient-dot" hidden></span></button>
+    </nav>
 
-    <input class="search" id="search" type="search" placeholder="Поиск станции по названию" />
+    <section class="view" id="view-radio">
+      <nav class="moods" id="moods"></nav>
+      <input class="search" id="search" type="search" placeholder="Поиск станции по названию" />
+      <ul class="list" id="list"></ul>
+      <div class="empty" id="empty" hidden></div>
+    </section>
 
-    <ul class="list" id="list"></ul>
-    <div class="empty" id="empty" hidden></div>
+    <section class="view" id="view-focus" hidden>
+      <div class="timer">
+        <div class="phase" id="phase">Готов к фокусу</div>
+        <div class="clock" id="clock">25:00</div>
+        <div class="rounds" id="rounds"></div>
+      </div>
+      <div class="controls">
+        <button class="primary" id="focus-toggle">Старт</button>
+        <button id="focus-skip">Пропустить</button>
+        <button id="focus-reset">Сброс</button>
+      </div>
+      <div class="durations">
+        <label>Фокус<input type="number" id="cfg-focus" min="1" max="180" /></label>
+        <label>Перерыв<input type="number" id="cfg-short" min="1" max="60" /></label>
+        <label>Длинный<input type="number" id="cfg-long" min="1" max="90" /></label>
+        <label>До длинного<input type="number" id="cfg-every" min="1" max="12" /></label>
+      </div>
+      <div class="hint">Минуты; «до длинного» — сколько фокусов до длинного перерыва. На перерыве радио притихает.</div>
+      <div class="sleep">
+        <div class="sleep-head">
+          <span>Таймер сна</span>
+          <span class="sleep-left" id="sleep-left"></span>
+        </div>
+        <div class="chips" id="sleep-chips"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-ambient" hidden>
+      <label class="switch">
+        <input type="checkbox" id="ambient-on" />
+        <span>Шумы поверх радио</span>
+      </label>
+      <div class="sliders" id="ambient-sliders"></div>
+      <div class="hint">Звуки генерируются на лету, без записей.</div>
+    </section>
 
     <footer>
       <label><input type="checkbox" id="show-title" /> Название в меню-баре</label>

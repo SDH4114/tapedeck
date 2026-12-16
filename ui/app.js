@@ -157,6 +157,150 @@ async function playStation(station) {
   await invoke("play", { station });
 }
 
+// ---- Focus: pomodoro and sleep timer ----
+
+const PHASE_LABELS = {
+  idle: "Готов к фокусу",
+  focus: "Фокус",
+  short_break: "Перерыв",
+  long_break: "Длинный перерыв",
+};
+const SLEEP_CHOICES = [0, 15, 30, 45, 60, 90];
+
+const focusUi = {
+  badge: $("focus-badge"),
+  phase: $("phase"),
+  clock: $("clock"),
+  rounds: $("rounds"),
+  toggle: $("focus-toggle"),
+  skip: $("focus-skip"),
+  reset: $("focus-reset"),
+  cfg: { focus_min: $("cfg-focus"), short_break_min: $("cfg-short"), long_break_min: $("cfg-long"), long_break_every: $("cfg-every") },
+  sleepLeft: $("sleep-left"),
+  sleepChips: $("sleep-chips"),
+};
+
+let focus = null;
+let sleepChoice = 0;
+
+function clock(secs) {
+  const h = Math.floor(secs / 3600);
+  const m = String(Math.floor(secs / 60) % 60).padStart(2, "0");
+  const s = String(secs % 60).padStart(2, "0");
+  return h ? `${h}:${m}:${s}` : `${m}:${s}`;
+}
+
+function renderFocus(state) {
+  const prev = focus;
+  focus = state;
+  const idle = state.phase === "idle";
+  const isBreak = state.phase === "short_break" || state.phase === "long_break";
+
+  focusUi.phase.textContent = PHASE_LABELS[state.phase] + (!idle && !state.running ? " · пауза" : "");
+  focusUi.phase.classList.toggle("focus", state.phase === "focus");
+  focusUi.phase.classList.toggle("break", isBreak);
+  focusUi.clock.textContent = clock(state.remaining_secs);
+  focusUi.clock.classList.toggle("paused", !idle && !state.running);
+  focusUi.toggle.textContent = idle ? "Старт" : state.running ? "Пауза" : "Продолжить";
+  focusUi.skip.disabled = idle;
+  focusUi.badge.hidden = idle;
+  focusUi.badge.textContent = idle ? "" : clock(state.remaining_secs);
+
+  if (!prev || prev.done !== state.done || prev.config.long_break_every !== state.config.long_break_every) {
+    focusUi.rounds.replaceChildren(
+      ...Array.from({ length: state.config.long_break_every }, (_, i) => {
+        const dot = document.createElement("span");
+        dot.classList.toggle("on", i < state.done);
+        return dot;
+      }),
+    );
+  }
+
+  // Don't overwrite a number the user is typing.
+  for (const [key, input] of Object.entries(focusUi.cfg)) {
+    if (document.activeElement !== input) input.value = state.config[key];
+  }
+
+  const left = state.sleep_remaining_secs;
+  if (left == null) sleepChoice = 0;
+  focusUi.sleepLeft.textContent = left == null ? "" : `выключу через ${clock(left)}`;
+  for (const b of focusUi.sleepChips.children) b.classList.toggle("active", Number(b.dataset.min) === sleepChoice);
+}
+
+function setupFocus() {
+  for (const min of SLEEP_CHOICES) {
+    const b = document.createElement("button");
+    b.dataset.min = min;
+    b.textContent = min ? String(min) : "Выкл";
+    b.title = min ? `Выключить через ${min} мин` : "Без таймера сна";
+    b.addEventListener("click", async () => {
+      sleepChoice = min;
+      renderFocus(await invoke("set_sleep", { minutes: min }));
+    });
+    focusUi.sleepChips.append(b);
+  }
+  focusUi.toggle.addEventListener("click", async () => renderFocus(await invoke("focus_toggle")));
+  focusUi.skip.addEventListener("click", async () => renderFocus(await invoke("focus_skip")));
+  focusUi.reset.addEventListener("click", async () => renderFocus(await invoke("focus_reset")));
+  for (const input of Object.values(focusUi.cfg)) {
+    input.addEventListener("change", async () => {
+      const config = Object.fromEntries(
+        Object.entries(focusUi.cfg).map(([k, el]) => [k, Math.max(1, Math.round(Number(el.value) || 1))]),
+      );
+      renderFocus(await invoke("set_pomodoro", { config }));
+    });
+  }
+}
+
+// ---- Ambient mixer ----
+
+const ambientUi = { on: $("ambient-on"), sliders: $("ambient-sliders"), dot: $("ambient-dot") };
+
+function renderAmbientState() {
+  const anyLevel = [...ambientUi.sliders.querySelectorAll("input")].some((i) => Number(i.value) > 0);
+  ambientUi.sliders.classList.toggle("off", !ambientUi.on.checked);
+  ambientUi.dot.hidden = !(ambientUi.on.checked && anyLevel);
+}
+
+async function setupAmbient(settings) {
+  const sounds = await invoke("ambient_sounds");
+  for (const sound of sounds) {
+    const label = document.createElement("label");
+    const name = document.createElement("span");
+    name.textContent = sound.label;
+    const slider = Object.assign(document.createElement("input"), { type: "range", min: 0, max: 100 });
+    slider.value = Math.round((settings.ambient_levels[sound.id] || 0) * 100);
+    slider.addEventListener("input", () => {
+      // Moving a slider while the mix is off means "I want to hear this".
+      if (!ambientUi.on.checked && Number(slider.value) > 0) {
+        ambientUi.on.checked = true;
+        invoke("set_ambient_on", { on: true });
+      }
+      invoke("set_ambient_level", { id: sound.id, level: slider.value / 100 });
+      renderAmbientState();
+    });
+    label.append(name, slider);
+    ambientUi.sliders.append(label);
+  }
+  ambientUi.on.checked = settings.ambient_on;
+  await listen("ambient-on", (event) => {
+    ambientUi.on.checked = event.payload;
+    renderAmbientState();
+  });
+  ambientUi.on.addEventListener("change", () => {
+    invoke("set_ambient_on", { on: ambientUi.on.checked });
+    renderAmbientState();
+  });
+  renderAmbientState();
+}
+
+// ---- View switching ----
+
+function showView(name) {
+  for (const b of $("tabs").children) b.classList.toggle("active", b.dataset.view === name);
+  for (const v of ["radio", "focus", "ambient"]) $(`view-${v}`).hidden = v !== name;
+}
+
 async function init() {
   const moods = await invoke("moods");
   const tabs = [{ id: FAVORITES, label: "Избранное" }, ...moods];
@@ -173,6 +317,12 @@ async function init() {
   lastStation = settings.last_station;
   ui.volume.value = Math.round(settings.volume * 100);
   ui.showTitle.checked = settings.show_title;
+
+  for (const b of $("tabs").children) b.addEventListener("click", () => showView(b.dataset.view));
+  setupFocus();
+  renderFocus(await invoke("focus_state"));
+  await listen("focus-state", (event) => renderFocus(event.payload));
+  await setupAmbient(settings);
 
   player = await invoke("player_state");
   await listen("player-state", (event) => {
@@ -194,7 +344,8 @@ async function init() {
   ui.showTitle.addEventListener("change", () => invoke("set_show_title", { show: ui.showTitle.checked }));
   ui.quit.addEventListener("click", () => invoke("quit"));
   document.addEventListener("keydown", (e) => {
-    if (e.key === " " && document.activeElement !== ui.search) {
+    // Inputs and buttons handle space themselves.
+    if (e.key === " " && !["INPUT", "BUTTON"].includes(document.activeElement.tagName)) {
       e.preventDefault();
       invoke("toggle");
     }

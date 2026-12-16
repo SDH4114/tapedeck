@@ -136,6 +136,230 @@ button {
   accent-color: var(--accent);
 }
 
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--panel);
+}
+
+.tabs button {
+  padding: 5px 0;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tabs button.active {
+  background: var(--line);
+  color: var(--text);
+}
+
+.badge {
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--accent);
+}
+
+.dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--accent-2);
+  vertical-align: middle;
+}
+
+.view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.view[hidden] {
+  display: none;
+}
+
+.timer {
+  text-align: center;
+  padding: 6px 0 2px;
+}
+
+.phase {
+  color: var(--muted);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.phase.focus {
+  color: var(--accent);
+}
+
+.phase.break {
+  color: var(--accent-2);
+}
+
+.clock {
+  font-size: 52px;
+  font-weight: 300;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.clock.paused {
+  opacity: 0.5;
+}
+
+.rounds {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  min-height: 8px;
+}
+
+.rounds span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--line);
+}
+
+.rounds span.on {
+  background: var(--accent);
+}
+
+.controls {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr;
+  gap: 6px;
+}
+
+.controls button,
+.chips button {
+  padding: 7px 4px;
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.controls button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.controls button.primary {
+  background: var(--accent);
+  color: #2a1a12;
+  font-weight: 600;
+}
+
+.durations {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.durations label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.durations input {
+  width: 100%;
+  padding: 5px 6px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.durations input:focus {
+  border-color: var(--accent-2);
+}
+
+.hint {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.sleep {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: auto;
+}
+
+.sleep-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.sleep-left {
+  color: var(--accent-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.chips {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+
+.chips button {
+  color: var(--muted);
+}
+
+.chips button.active {
+  background: var(--accent-2);
+  color: #1d1430;
+  font-weight: 600;
+}
+
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sliders label {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+}
+
+.sliders input {
+  accent-color: var(--accent-2);
+}
+
+.sliders.off {
+  opacity: 0.45;
+}
+
 .moods {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

@@ -1,0 +1,485 @@
+//! Procedural ambient sounds mixed on top of the radio. Everything is synthesized
+//! from noise, so there are no audio files and no licences to track.
+
+use crate::dsp::{Brown, Gain, OnePole, Pink, Rng, Smoother, Svf, Wander, soft_clip};
+use rodio::{ChannelCount, SampleRate, Source};
+use serde::Serialize;
+use std::f32::consts::TAU;
+use std::num::NonZero;
+use std::time::Duration;
+
+pub const SAMPLE_RATE: u32 = 48_000;
+const SR: f32 = SAMPLE_RATE as f32;
+/// Level changes glide over this time, so sliders never click.
+const LEVEL_GLIDE_S: f32 = 0.15;
+/// Master fades (sleep timer, on/off) are slower.
+const MASTER_GLIDE_S: f32 = 0.6;
+
+#[derive(Serialize, Clone, Copy, Debug)]
+pub struct Sound {
+    pub id: &'static str,
+    pub label: &'static str,
+}
+
+pub const SOUNDS: &[Sound] = &[
+    Sound {
+        id: "rain",
+        label: "Дождь",
+    },
+    Sound {
+        id: "waves",
+        label: "Волны",
+    },
+    Sound {
+        id: "wind",
+        label: "Ветер",
+    },
+    Sound {
+        id: "fire",
+        label: "Камин",
+    },
+    Sound {
+        id: "pink",
+        label: "Розовый шум",
+    },
+    Sound {
+        id: "brown",
+        label: "Коричневый шум",
+    },
+];
+
+/// Gains the app sets; the mix reads them on the audio thread.
+#[derive(Clone)]
+pub struct AmbientControls {
+    levels: Vec<(&'static str, Gain)>,
+    pub master: Gain,
+}
+
+impl Default for AmbientControls {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AmbientControls {
+    pub fn new() -> Self {
+        Self {
+            levels: SOUNDS.iter().map(|s| (s.id, Gain::new(0.0))).collect(),
+            master: Gain::new(0.0),
+        }
+    }
+
+    /// Slider position in [0, 1]; squared so the slider feels even to the ear.
+    pub fn set_level(&self, id: &str, level: f32) {
+        if let Some((_, g)) = self.levels.iter().find(|(sid, _)| *sid == id) {
+            let l = level.clamp(0.0, 1.0);
+            g.set(l * l);
+        }
+    }
+}
+
+/// One mono voice; stereo comes from two voices with different seeds.
+trait Voice: Send {
+    fn next(&mut self, rng: &mut Rng) -> f32;
+}
+
+fn voice(id: &str, rng: &mut Rng) -> Box<dyn Voice> {
+    match id {
+        "rain" => Box::new(Rain::new()),
+        "waves" => Box::new(Waves::new(rng)),
+        "wind" => Box::new(Wind::new(rng)),
+        "fire" => Box::new(Fire::new(rng)),
+        "pink" => Box::new(PinkVoice(Pink::default())),
+        _ => Box::new(BrownVoice(Brown::default())),
+    }
+}
+
+struct PinkVoice(Pink);
+impl Voice for PinkVoice {
+    fn next(&mut self, rng: &mut Rng) -> f32 {
+        self.0.next(rng.bipolar()) * 0.7
+    }
+}
+
+struct BrownVoice(Brown);
+impl Voice for BrownVoice {
+    fn next(&mut self, rng: &mut Rng) -> f32 {
+        self.0.next(rng.bipolar()) * 0.67
+    }
+}
+
+/// Steady bright hiss plus many short drop transients.
+struct Rain {
+    pink: Pink,
+    hiss_hp: OnePole,
+    drop_env: f32,
+    drop_decay: f32,
+    drop_amp: f32,
+    drop_hp: OnePole,
+}
+
+impl Rain {
+    fn new() -> Self {
+        Self {
+            pink: Pink::default(),
+            hiss_hp: OnePole::new(500.0, SR),
+            drop_env: 0.0,
+            drop_decay: 0.0,
+            drop_amp: 0.0,
+            drop_hp: OnePole::new(1800.0, SR),
+        }
+    }
+}
+
+impl Voice for Rain {
+    fn next(&mut self, rng: &mut Rng) -> f32 {
+        let hiss = self.hiss_hp.high(self.pink.next(rng.bipolar())) * 0.9;
+        if rng.chance(45.0 / SR) {
+            self.drop_env = 1.0;
+            self.drop_amp = 0.15 + 0.5 * rng.unit();
+            let ms = 3.0 + 10.0 * rng.unit();
+            self.drop_decay = (-1.0 / (ms * 0.001 * SR)).exp();
+        }
+        self.drop_env *= self.drop_decay;
+        let drop = self.drop_hp.high(rng.bipolar()) * self.drop_env * self.drop_amp;
+        soft_clip(hiss + drop)
+    }
+}
+
+/// Low rumble that swells and recedes every 7–12 s, with foam at the crest.
+struct Waves {
+    brown: Brown,
+    pink: Pink,
+    body_lp: OnePole,
+    foam_hp: OnePole,
+    phase: f32,
+    step: f32,
+}
+
+impl Waves {
+    fn new(rng: &mut Rng) -> Self {
+        Self {
+            brown: Brown::default(),
+            pink: Pink::default(),
+            body_lp: OnePole::new(700.0, SR),
+            foam_hp: OnePole::new(1500.0, SR),
+            phase: rng.unit(),
+            step: Self::random_step(rng),
+        }
+    }
+
+    fn random_step(rng: &mut Rng) -> f32 {
+        1.0 / ((7.0 + 5.0 * rng.unit()) * SR)
+    }
+}
+
+impl Voice for Waves {
+    fn next(&mut self, rng: &mut Rng) -> f32 {
+        self.phase += self.step;
+        if self.phase >= 1.0 {
+            self.phase -= 1.0;
+            self.step = Self::random_step(rng);
+        }
+        let swell = (0.5 - 0.5 * (TAU * self.phase).cos()).powf(1.6);
+        let white = rng.bipolar();
+        let body = self.body_lp.low(self.brown.next(white)) * (0.25 + 0.75 * swell);
+        let foam = self.foam_hp.high(self.pink.next(white)) * swell.powi(3) * 0.9;
+        soft_clip((body + foam) * 1.3)
+    }
+}
+
+/// Band-passed noise whose pitch and strength drift like gusts.
+struct Wind {
+    filter: Svf,
+    pitch: Wander,
+    gust: Wander,
+}
+
+impl Wind {
+    fn new(rng: &mut Rng) -> Self {
+        Self {
+            filter: Svf::new(0.35, SR),
+            pitch: Wander::new(rng, SR, 3.0, 1.2),
+            gust: Wander::new(rng, SR, 4.0, 1.8),
+        }
+    }
+}
+
+impl Voice for Wind {
+    fn next(&mut self, rng: &mut Rng) -> f32 {
+        let pitch = self.pitch.next(rng);
+        let gust = self.gust.next(rng);
+        let centre = 250.0 + 650.0 * pitch;
+        let band = self.filter.band(rng.bipolar(), centre);
+        soft_clip(band * (0.25 + 0.75 * gust) * 1.1)
+    }
+}
+
+/// Warm low roar, flickering, with crackles and the odd pop.
+struct Fire {
+    brown: Brown,
+    roar_lp: OnePole,
+    flicker: Wander,
+    crackle_hp: OnePole,
+    crackle_env: f32,
+    crackle_decay: f32,
+    crackle_amp: f32,
+}
+
+impl Fire {
+    fn new(rng: &mut Rng) -> Self {
+        Self {
+            brown: Brown::default(),
+            roar_lp: OnePole::new(350.0, SR),
+            flicker: Wander::new(rng, SR, 0.4, 0.15),
+            crackle_hp: OnePole::new(2500.0, SR),
+            crackle_env: 0.0,
+            crackle_decay: 0.0,
+            crackle_amp: 0.0,
+        }
+    }
+}
+
+impl Voice for Fire {
+    fn next(&mut self, rng: &mut Rng) -> f32 {
+        let flicker = self.flicker.next(rng);
+        let roar = self.roar_lp.low(self.brown.next(rng.bipolar())) * (0.5 + 0.5 * flicker) * 1.6;
+        if rng.chance(9.0 / SR) {
+            let pop = rng.chance(0.12);
+            self.crackle_env = 1.0;
+            self.crackle_amp = if pop { 0.9 } else { 0.2 + 0.5 * rng.unit() };
+            let ms = if pop { 6.0 } else { 0.6 + 1.8 * rng.unit() };
+            self.crackle_decay = (-1.0 / (ms * 0.001 * SR)).exp();
+        }
+        self.crackle_env *= self.crackle_decay;
+        let crackle = self.crackle_hp.high(rng.bipolar()) * self.crackle_env * self.crackle_amp;
+        soft_clip(roar + crackle) * 0.66
+    }
+}
+
+struct Channel {
+    gain: Gain,
+    smooth: Smoother,
+    voices: [Box<dyn Voice>; 2],
+}
+
+/// The always-running ambient source: sums every sound at its own level.
+/// A sound at zero is skipped entirely, so idle sounds cost nothing.
+pub struct AmbientMix {
+    channels: Vec<Channel>,
+    master: Gain,
+    master_smooth: Smoother,
+    rng: Rng,
+    frame: [f32; 2],
+    side: usize,
+}
+
+impl AmbientMix {
+    pub fn new(controls: &AmbientControls) -> Self {
+        let mut rng = Rng::new(0x5eed_1234);
+        let channels = controls
+            .levels
+            .iter()
+            .map(|(id, gain)| Channel {
+                gain: gain.clone(),
+                smooth: Smoother::new(0.0, SR, LEVEL_GLIDE_S),
+                voices: [voice(id, &mut rng), voice(id, &mut rng)],
+            })
+            .collect();
+        Self {
+            channels,
+            master: controls.master.clone(),
+            master_smooth: Smoother::new(0.0, SR, MASTER_GLIDE_S),
+            rng,
+            frame: [0.0; 2],
+            side: 0,
+        }
+    }
+
+    fn render_frame(&mut self) -> [f32; 2] {
+        let master = self.master_smooth.next(self.master.get());
+        let mut out = [0.0f32; 2];
+        if master < 1e-5 && self.master.get() == 0.0 {
+            return out;
+        }
+        for ch in &mut self.channels {
+            let target = ch.gain.get();
+            let g = ch.smooth.next(target);
+            if g < 1e-5 && target == 0.0 {
+                continue;
+            }
+            for (o, v) in out.iter_mut().zip(ch.voices.iter_mut()) {
+                *o += v.next(&mut self.rng) * g;
+            }
+        }
+        // Several sounds at full level would add up past 1.0.
+        out.map(|x| soft_clip(x * master * 0.8))
+    }
+}
+
+impl Iterator for AmbientMix {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.side == 0 {
+            self.frame = self.render_frame();
+        }
+        let s = self.frame[self.side];
+        self.side = (self.side + 1) % 2;
+        Some(s)
+    }
+}
+
+impl Source for AmbientMix {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> ChannelCount {
+        NonZero::new(2).unwrap()
+    }
+    fn sample_rate(&self) -> SampleRate {
+        NonZero::new(SAMPLE_RATE).unwrap()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ChimeKind {
+    /// Focus is over: a falling pair of notes.
+    BreakStarts,
+    /// Back to work: a rising pair.
+    FocusStarts,
+}
+
+/// A short soft bell, played once on top of everything.
+pub struct Chime {
+    notes: [(f32, f32); 2],
+    t: u32,
+    len: u32,
+}
+
+impl Chime {
+    pub fn new(kind: ChimeKind) -> Self {
+        let (a, b) = (659.25, 987.77); // E5, B5
+        let notes = match kind {
+            ChimeKind::BreakStarts => [(0.0, b), (0.28, a)],
+            ChimeKind::FocusStarts => [(0.0, a), (0.28, b)],
+        };
+        Self {
+            notes,
+            t: 0,
+            len: (2.2 * SR) as u32,
+        }
+    }
+}
+
+impl Iterator for Chime {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.t >= self.len {
+            return None;
+        }
+        let time = self.t as f32 / SR;
+        self.t += 1;
+        let mut s = 0.0;
+        for (start, f) in self.notes {
+            let t = time - start;
+            if t >= 0.0 {
+                let env = (-t * 3.0).exp() * (t * 400.0).min(1.0);
+                s += env * ((TAU * f * t).sin() + 0.3 * (TAU * 2.76 * f * t).sin());
+            }
+        }
+        Some(s * 0.18)
+    }
+}
+
+impl Source for Chime {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> ChannelCount {
+        NonZero::new(1).unwrap()
+    }
+    fn sample_rate(&self) -> SampleRate {
+        NonZero::new(SAMPLE_RATE).unwrap()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        Some(Duration::from_secs_f32(self.len as f32 / SR))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rms_and_peak(samples: &[f32]) -> (f32, f32) {
+        let rms = (samples.iter().map(|x| x * x).sum::<f32>() / samples.len() as f32).sqrt();
+        let peak = samples.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        (rms, peak)
+    }
+
+    /// Renders `secs` of one sound alone at full level.
+    fn render(id: &str, secs: f32) -> Vec<f32> {
+        let controls = AmbientControls::new();
+        controls.master.set(1.0);
+        controls.set_level(id, 1.0);
+        AmbientMix::new(&controls)
+            .take((secs * SR) as usize * 2)
+            .collect()
+    }
+
+    #[test]
+    fn every_sound_is_audible_bounded_and_finite() {
+        for s in SOUNDS {
+            // Skip the first second: gains glide in from zero.
+            let samples = render(s.id, 12.0);
+            let tail = &samples[(SR as usize) * 2..];
+            assert!(tail.iter().all(|x| x.is_finite()), "{}", s.id);
+            let (rms, peak) = rms_and_peak(tail);
+            assert!(peak < 1.0, "{} peak {peak}", s.id);
+            assert!((0.04..0.35).contains(&rms), "{} rms {rms}", s.id);
+        }
+    }
+
+    #[test]
+    fn silent_when_master_or_levels_are_zero() {
+        let controls = AmbientControls::new();
+        controls.master.set(1.0);
+        assert!(AmbientMix::new(&controls).take(48_000).all(|x| x == 0.0));
+
+        let controls = AmbientControls::new();
+        controls.set_level("rain", 1.0);
+        assert!(AmbientMix::new(&controls).take(48_000).all(|x| x == 0.0));
+    }
+
+    #[test]
+    fn level_changes_glide_without_jumps() {
+        let controls = AmbientControls::new();
+        controls.master.set(1.0);
+        controls.set_level("brown", 1.0);
+        let mut mix = AmbientMix::new(&controls);
+        let first: Vec<f32> = mix.by_ref().take(20).collect();
+        assert!(
+            first.iter().all(|x| x.abs() < 0.01),
+            "starts quietly: {first:?}"
+        );
+    }
+
+    #[test]
+    fn unknown_sound_id_is_ignored() {
+        let controls = AmbientControls::new();
+        controls.set_level("nope", 1.0);
+        assert!(controls.levels.iter().all(|(_, g)| g.get() == 0.0));
+    }
+
+    #[test]
+    fn chime_is_short_bounded_and_ends() {
+        let samples: Vec<f32> = Chime::new(ChimeKind::BreakStarts).collect();
+        assert_eq!(samples.len(), (2.2 * SR) as usize);
+        let (_, peak) = rms_and_peak(&samples);
+        assert!(peak > 0.05 && peak < 0.6, "{peak}");
+    }
+}

@@ -8,6 +8,9 @@ Click the cassette icon in the menu bar, pick a mood (lo-fi, jazz, ambient, chil
 - Shows the current track from ICY stream metadata, in the popover and optionally next to the menu bar icon.
 - Favorites, volume and last station are saved between launches.
 - Media keys and the Now Playing widget in Control Center work.
+- Pomodoro timer (25/5, long break every 4 rounds by default) shown in the menu bar as `● 24:13`. A soft chime marks each phase; the radio drops to 15% during breaks.
+- Sleep timer (15–90 min): the last 30 seconds fade out, then radio and ambient sounds stop.
+- Ambient mixer on top of the radio: rain, waves, wind, fireplace, pink and brown noise, each with its own slider. All sounds are synthesized in Rust, there are no audio files.
 - Audio is decoded in Rust (rodio + symphonia): MP3, AAC-LC, Ogg Vorbis, FLAC. HLS, Opus and HE-AAC streams are filtered out.
 
 ## Requirements
@@ -56,6 +59,14 @@ cargo run --example smoke -- lofi 10
 cargo run --example smoke -- "name:Nightwave Plaza" 10
 ```
 
+Listen to the ambient sounds and the chime, or print their loudness and CPU cost:
+
+```sh
+cargo run --release --example ambient -- rain,fire 10
+cargo run --release --example ambient -- chime
+cargo run --release --example ambient -- stats
+```
+
 ## Icons
 
 `scripts/make_icons.py` draws the tray and app icons with the Python standard library. To regenerate them:
@@ -71,11 +82,15 @@ cd src-tauri && npx @tauri-apps/cli@2 icon icons/source.png
 src-tauri/          Rust app (Tauri)
   src/lib.rs        Tauri setup, tray, commands
   src/player.rs     audio thread, stream thread, ring buffer
+  src/ambient.rs    procedural ambient sounds, mix, chime
+  src/dsp.rs        noise, filters, smoothing, shared gains
+  src/focus.rs      pomodoro and sleep timer state machines
   src/radio.rs      Radio Browser client, moods, stream filters
   src/icy.rs        ICY metadata reader
-  src/store.rs      settings.json (favorites, volume)
+  src/store.rs      settings.json (favorites, volume, ambient, pomodoro)
   src/media.rs      media keys, Now Playing
   examples/smoke.rs live playback check
+  examples/ambient.rs listen to ambient sounds, loudness and CPU stats
 ui/                 popover UI: plain HTML/CSS/JS, no bundler
 scripts/            icon generator
 ```
