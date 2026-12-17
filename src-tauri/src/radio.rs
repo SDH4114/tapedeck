@@ -60,6 +60,11 @@ pub const MOODS: &[Mood] = &[
         label: "Классика",
         tag: "classical",
     },
+    Mood {
+        id: "blues",
+        label: "Блюз",
+        tag: "blues",
+    },
 ];
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

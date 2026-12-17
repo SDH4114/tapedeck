@@ -2,7 +2,7 @@
 
 A retro tape-deck player for macOS: internet radio, podcasts, audiobooks and your own music, written in Rust with Tauri v2.
 
-A small window with an orange body, a cassette whose reels spin while music plays, and an amber LCD display with a live spectrum. Pick a mood (lo-fi, jazz, ambient, chillout, synthwave, classical) or search for a station. While the app runs, a cassette icon sits in the menu bar. Cmd+W closes the window and the app leaves the Dock, but the music keeps playing; click the menu bar icon (or the Dock icon while it is there) to bring the window back. Cmd+Q quits completely. The window has one fixed size and comes back where you left it.
+A small window with an orange body, a cassette whose reels spin while music plays, and an amber LCD display with a live spectrum. Pick a mood (lo-fi, jazz, ambient, chillout, synthwave, classical, blues) or search for a station. While the app runs, a cassette icon sits in the menu bar. Cmd+W closes the window and the app leaves the Dock, but the music keeps playing; click the menu bar icon (or the Dock icon while it is there) to bring the window back. Cmd+Q quits completely. The window has one fixed size and comes back where you left it.
 
 - Stations come from the open [Radio Browser](https://api.radio-browser.info) catalog, by mood tag or name search. Previous/next keys (on screen, arrow keys and the keyboard's media keys) step through the list on screen.
 - Your own stations: "Mine" takes a direct stream link or an .m3u / .pls playlist; the link is checked before it is saved.
@@ -24,7 +24,7 @@ A small window with an orange body, a cassette whose reels spin while music play
 - Media keys and the Now Playing widget in Control Center work.
 - Pomodoro timer (25/5, long break every 4 rounds by default). The time shows on the display, next to the menu bar icon (`● 24:13`) and on the Dock icon badge. A soft chime marks each phase; the radio drops to 15% during breaks.
 - Sleep timer (15–90 min): the last 30 seconds fade out, then radio and ambient sounds stop.
-- Ambient mixer on top of the radio: rain, waves, wind, fireplace, pink and brown noise, each with its own slider. All sounds are synthesized in Rust, there are no audio files.
+- Ambient mixer on top of the radio: rain, waves, wind, fireplace, white, pink and brown noise, each with its own slider. All sounds are synthesized in Rust, there are no audio files.
 - Interface in 10 languages: English, Chinese, Hindi, Spanish, Arabic (right-to-left), French, Bengali, Portuguese, Russian, Indonesian. The system language is picked by default; Settings (the gear in the title bar) switches it.
 - Audio is decoded in Rust (rodio + symphonia): MP3, AAC-LC, Ogg Vorbis, FLAC. HLS, Opus and HE-AAC streams are filtered out.
 

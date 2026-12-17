@@ -40,6 +40,10 @@ pub const SOUNDS: &[Sound] = &[
         label: "Камин",
     },
     Sound {
+        id: "white",
+        label: "Белый шум",
+    },
+    Sound {
         id: "pink",
         label: "Розовый шум",
     },
@@ -90,8 +94,16 @@ fn voice(id: &str, rng: &mut Rng) -> Box<dyn Voice> {
         "waves" => Box::new(Waves::new(rng)),
         "wind" => Box::new(Wind::new(rng)),
         "fire" => Box::new(Fire::new(rng)),
+        "white" => Box::new(WhiteVoice),
         "pink" => Box::new(PinkVoice(Pink::default())),
         _ => Box::new(BrownVoice(Brown::default())),
+    }
+}
+
+struct WhiteVoice;
+impl Voice for WhiteVoice {
+    fn next(&mut self, rng: &mut Rng) -> f32 {
+        rng.bipolar() * 0.23
     }
 }
 
@@ -109,69 +121,30 @@ impl Voice for BrownVoice {
     }
 }
 
-/// Soft rain: a dark, slowly breathing wash plus muffled drops.
-/// Everything sits under ~2.5 kHz and drops fade in over a few milliseconds,
-/// so there are no clicks or hard edges.
+/// A continuous, dark rain wash. Discrete drop envelopes sounded like impacts;
+/// slow modulation keeps the texture moving without percussive bursts.
 struct Rain {
-    pink: Pink,
     wash_hp: OnePole,
     wash_lp: [OnePole; 2],
     swell: Wander,
-    drop_env: f32,
-    drop_attack: f32,
-    drop_decay: f32,
-    drop_amp: f32,
-    rising: bool,
-    drop_lp: [OnePole; 2],
-    drop_hp: OnePole,
 }
 
 impl Rain {
     fn new(rng: &mut Rng) -> Self {
         Self {
-            pink: Pink::default(),
             wash_hp: OnePole::new(180.0, SR),
-            wash_lp: [OnePole::new(2200.0, SR), OnePole::new(2600.0, SR)],
+            wash_lp: [OnePole::new(1500.0, SR), OnePole::new(1800.0, SR)],
             swell: Wander::new(rng, SR, 5.0, 2.5),
-            drop_env: 0.0,
-            drop_attack: 0.0,
-            drop_decay: 0.0,
-            drop_amp: 0.0,
-            rising: false,
-            drop_lp: [OnePole::new(1600.0, SR), OnePole::new(2000.0, SR)],
-            drop_hp: OnePole::new(400.0, SR),
         }
     }
 }
 
 impl Voice for Rain {
     fn next(&mut self, rng: &mut Rng) -> f32 {
-        let white = rng.bipolar();
-        let p = self.wash_hp.high(self.pink.next(white));
+        let p = self.wash_hp.high(rng.bipolar());
         let w0 = self.wash_lp[0].low(p);
         let wash = self.wash_lp[1].low(w0);
-        let wash = wash * (0.8 + 0.2 * self.swell.next(rng));
-
-        if !self.rising && self.drop_env < 0.05 && rng.chance(30.0 / SR) {
-            self.rising = true;
-            self.drop_amp = 0.2 + 0.5 * rng.unit();
-            self.drop_attack = 1.0 / ((2.0 + 3.0 * rng.unit()) * 0.001 * SR);
-            let ms = 12.0 + 25.0 * rng.unit();
-            self.drop_decay = (-1.0 / (ms * 0.001 * SR)).exp();
-        }
-        if self.rising {
-            self.drop_env += self.drop_attack;
-            if self.drop_env >= 1.0 {
-                self.drop_env = 1.0;
-                self.rising = false;
-            }
-        } else {
-            self.drop_env *= self.drop_decay;
-        }
-        let n = self.drop_hp.high(rng.bipolar());
-        let d0 = self.drop_lp[0].low(n);
-        let drop = self.drop_lp[1].low(d0) * self.drop_env * self.drop_amp;
-        soft_clip((wash + drop) * 1.6)
+        soft_clip(wash * (0.9 + 0.1 * self.swell.next(rng)) * 0.95)
     }
 }
 
@@ -487,6 +460,47 @@ mod tests {
             let (rms, peak) = rms_and_peak(tail);
             assert!(peak < 1.0, "{} peak {peak}", s.id);
             assert!((0.04..0.35).contains(&rms), "{} rms {rms}", s.id);
+        }
+    }
+
+    #[test]
+    fn white_noise_is_centered_and_has_a_flat_spectrum() {
+        let samples = render("white", 3.0);
+        let samples = &samples[SAMPLE_RATE as usize * 2..];
+        let mean = samples.iter().sum::<f32>() / samples.len() as f32;
+        assert!(mean.abs() < 0.002, "DC offset: {mean}");
+        let mut bands = [0.0f64; 4];
+        for block in samples.chunks_exact(8192) {
+            let mut re: Vec<_> = block.iter().step_by(2).copied().collect();
+            let mut im = vec![0.0; re.len()];
+            crate::dsp::fft(&mut re, &mut im);
+            for k in 1..2048 {
+                bands[k / 512] += f64::from(re[k] * re[k] + im[k] * im[k]);
+            }
+        }
+        let average = bands.iter().sum::<f64>() / 4.0;
+        for band in bands {
+            assert!((0.9..1.1).contains(&(band / average)), "{bands:?}");
+        }
+    }
+
+    #[test]
+    fn rain_has_no_isolated_loud_bursts() {
+        for seed in [7, 42, 2026] {
+            let mut rng = Rng::new(seed);
+            let mut rain = Rain::new(&mut rng);
+            for _ in 0..SAMPLE_RATE {
+                rain.next(&mut rng);
+            }
+            let mut levels: Vec<f32> = (0..1000)
+                .map(|_| {
+                    let samples: Vec<_> = (0..960).map(|_| rain.next(&mut rng)).collect();
+                    rms_and_peak(&samples).0
+                })
+                .collect();
+            levels.sort_by(f32::total_cmp);
+            let ratio = levels[levels.len() - 1] / levels[levels.len() / 2];
+            assert!(ratio < 1.3, "seed {seed}: loudest 20 ms / median = {ratio}");
         }
     }
 

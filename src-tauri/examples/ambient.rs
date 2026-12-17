@@ -38,7 +38,8 @@ fn main() -> anyhow::Result<()> {
             .count();
         let took = start.elapsed().as_secs_f64();
         println!(
-            "all six: {n} samples, {secs} s of audio in {took:.2} s ({:.1}% of one core)",
+            "all {} sounds: {n} samples, {secs} s of audio in {took:.2} s ({:.1}% of one core)",
+            SOUNDS.len(),
             took / secs as f64 * 100.0
         );
         return Ok(());
