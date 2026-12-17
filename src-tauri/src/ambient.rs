@@ -86,7 +86,7 @@ trait Voice: Send {
 
 fn voice(id: &str, rng: &mut Rng) -> Box<dyn Voice> {
     match id {
-        "rain" => Box::new(Rain::new()),
+        "rain" => Box::new(Rain::new(rng)),
         "waves" => Box::new(Waves::new(rng)),
         "wind" => Box::new(Wind::new(rng)),
         "fire" => Box::new(Fire::new(rng)),
@@ -109,41 +109,69 @@ impl Voice for BrownVoice {
     }
 }
 
-/// Steady bright hiss plus many short drop transients.
+/// Soft rain: a dark, slowly breathing wash plus muffled drops.
+/// Everything sits under ~2.5 kHz and drops fade in over a few milliseconds,
+/// so there are no clicks or hard edges.
 struct Rain {
     pink: Pink,
-    hiss_hp: OnePole,
+    wash_hp: OnePole,
+    wash_lp: [OnePole; 2],
+    swell: Wander,
     drop_env: f32,
+    drop_attack: f32,
     drop_decay: f32,
     drop_amp: f32,
+    rising: bool,
+    drop_lp: [OnePole; 2],
     drop_hp: OnePole,
 }
 
 impl Rain {
-    fn new() -> Self {
+    fn new(rng: &mut Rng) -> Self {
         Self {
             pink: Pink::default(),
-            hiss_hp: OnePole::new(500.0, SR),
+            wash_hp: OnePole::new(180.0, SR),
+            wash_lp: [OnePole::new(2200.0, SR), OnePole::new(2600.0, SR)],
+            swell: Wander::new(rng, SR, 5.0, 2.5),
             drop_env: 0.0,
+            drop_attack: 0.0,
             drop_decay: 0.0,
             drop_amp: 0.0,
-            drop_hp: OnePole::new(1800.0, SR),
+            rising: false,
+            drop_lp: [OnePole::new(1600.0, SR), OnePole::new(2000.0, SR)],
+            drop_hp: OnePole::new(400.0, SR),
         }
     }
 }
 
 impl Voice for Rain {
     fn next(&mut self, rng: &mut Rng) -> f32 {
-        let hiss = self.hiss_hp.high(self.pink.next(rng.bipolar())) * 0.9;
-        if rng.chance(45.0 / SR) {
-            self.drop_env = 1.0;
-            self.drop_amp = 0.15 + 0.5 * rng.unit();
-            let ms = 3.0 + 10.0 * rng.unit();
+        let white = rng.bipolar();
+        let p = self.wash_hp.high(self.pink.next(white));
+        let w0 = self.wash_lp[0].low(p);
+        let wash = self.wash_lp[1].low(w0);
+        let wash = wash * (0.8 + 0.2 * self.swell.next(rng));
+
+        if !self.rising && self.drop_env < 0.05 && rng.chance(30.0 / SR) {
+            self.rising = true;
+            self.drop_amp = 0.2 + 0.5 * rng.unit();
+            self.drop_attack = 1.0 / ((2.0 + 3.0 * rng.unit()) * 0.001 * SR);
+            let ms = 12.0 + 25.0 * rng.unit();
             self.drop_decay = (-1.0 / (ms * 0.001 * SR)).exp();
         }
-        self.drop_env *= self.drop_decay;
-        let drop = self.drop_hp.high(rng.bipolar()) * self.drop_env * self.drop_amp;
-        soft_clip(hiss + drop)
+        if self.rising {
+            self.drop_env += self.drop_attack;
+            if self.drop_env >= 1.0 {
+                self.drop_env = 1.0;
+                self.rising = false;
+            }
+        } else {
+            self.drop_env *= self.drop_decay;
+        }
+        let n = self.drop_hp.high(rng.bipolar());
+        let d0 = self.drop_lp[0].low(n);
+        let drop = self.drop_lp[1].low(d0) * self.drop_env * self.drop_amp;
+        soft_clip((wash + drop) * 1.6)
     }
 }
 
@@ -460,6 +488,31 @@ mod tests {
             assert!(peak < 1.0, "{} peak {peak}", s.id);
             assert!((0.04..0.35).contains(&rms), "{} rms {rms}", s.id);
         }
+    }
+
+    #[test]
+    fn rain_is_soft_little_energy_above_4khz() {
+        let mut rng = Rng::new(7);
+        let mut rain = Rain::new(&mut rng);
+        let n = 4096;
+        let (mut high, mut total) = (0.0f64, 0.0f64);
+        for block in 0..40 {
+            let mut re: Vec<f32> = (0..n).map(|_| rain.next(&mut rng)).collect();
+            if block < 4 {
+                continue; // filters settle
+            }
+            let mut im = vec![0.0; n];
+            crate::dsp::fft(&mut re, &mut im);
+            for k in 1..n / 2 {
+                let p = f64::from(re[k] * re[k] + im[k] * im[k]);
+                total += p;
+                if k as f32 * SR / n as f32 > 4000.0 {
+                    high += p;
+                }
+            }
+        }
+        let share = high / total;
+        assert!(share < 0.05, "energy above 4 kHz: {:.1}%", share * 100.0);
     }
 
     #[test]

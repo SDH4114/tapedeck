@@ -66,16 +66,8 @@ button {
   justify-content: flex-end;
 }
 
-.lang {
-  margin-inline-end: 10px;
-  padding: 2px 6px;
-  border-radius: 5px;
-  border: 2px solid var(--brown);
-  background: var(--cream);
-  color: var(--brown);
-  font: 700 11px var(--retro);
-  outline: none;
-  cursor: pointer;
+.titlebar .gear {
+  margin-inline-start: 10px;
 }
 
 .brand {
@@ -110,11 +102,14 @@ button {
 }
 
 .cassette {
+  /* The window has one fixed size, so the cassette is always shown whole. */
   width: 100%;
   height: auto;
-  /* The window can be widened: keep the cassette from eating the panel. */
-  max-height: 250px;
   filter: drop-shadow(0 6px 0 rgba(107, 46, 18, 0.35));
+}
+
+.settings-open .cassette {
+  display: none;
 }
 
 .shell {
@@ -389,28 +384,66 @@ input[type="range"]::-webkit-slider-thumb {
 .tabs {
   flex: none;
   display: grid;
-  grid-template-columns: 1fr 1.25fr 1fr 1fr;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
+  /* Room for the pressed-key shadow under the row. */
+  padding-bottom: 3px;
 }
 
+/* Tabs are a row of selector keys: raised when off, pressed and lit when on. */
 .tabs button {
-  padding: 7px 0;
+  min-width: 0;
+  padding: 6px 2px 5px;
   border-radius: 6px;
-  background: rgba(107, 46, 18, 0.35);
+  border: 2px solid var(--brown);
+  background: linear-gradient(180deg, #d9772f, #b85219);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    0 3px 0 var(--brown);
   color: var(--cream);
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 800;
   letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition:
+    transform 60ms,
+    box-shadow 60ms;
+}
+
+@media (max-width: 460px) {
+  .tabs button {
+    font-size: 11px;
+    letter-spacing: 0;
+  }
+
+  .tabs .dot {
+    margin-inline-start: 3px;
+  }
 }
 
 .tabs button.active {
-  background: var(--cream);
+  transform: translateY(2px);
+  background: linear-gradient(180deg, #fffaf0, var(--cream-dark));
+  box-shadow:
+    inset 0 2px 3px rgba(107, 46, 18, 0.25),
+    0 1px 0 var(--brown);
   color: var(--brown);
 }
 
 .badge {
   margin-inline-start: 5px;
   font: 700 11px var(--mono);
+}
+
+/* While the pomodoro runs, its tab shows just the clock: it would not fit both. */
+.tabs button:has(.badge:not([hidden])) [data-i18n] {
+  display: none;
+}
+
+.tabs button:has(.badge:not([hidden])) .badge {
+  margin: 0;
 }
 
 .dot {
@@ -437,10 +470,17 @@ input[type="range"]::-webkit-slider-thumb {
 .view {
   flex: 1;
   min-height: 0;
+  /* Without this a long station name widens the view past the panel. */
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  /* Lists scroll by themselves; this catches views that are simply taller
+     than a short window (focus, sounds), so nothing spills out of the panel. */
+  overflow-y: auto;
+  overflow-x: hidden;
 }
+
 
 .hint {
   color: var(--ink-soft);
@@ -453,53 +493,193 @@ input[type="range"]::-webkit-slider-thumb {
   gap: 5px;
 }
 
-.chips.wide {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
+.chips {
+  padding-bottom: 3px;
 }
 
+.chips.wide {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr)) auto;
+}
+
+.chips.wide button {
+  padding-inline: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Every button in the panel is a small deck key: brown rim, a ledge under it,
+   pressed down and lit orange when it is the chosen one. */
 .chips button,
 .moods button,
-.controls button {
-  padding: 6px 8px;
+.controls button,
+.seg button,
+.btn {
+  min-width: 0;
+  padding: 5px 8px 4px;
   border-radius: 6px;
-  background: var(--cream-dark);
+  border: 2px solid var(--brown);
+  background: linear-gradient(180deg, #fffaf0, var(--cream-dark));
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 3px 0 var(--brown);
   color: var(--ink);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition:
+    transform 60ms,
+    box-shadow 60ms;
+}
+
+.chips button:active,
+.moods button:active,
+.controls button:active,
+.seg button:active,
+.btn:active,
+.chips button.active,
+.moods button.active,
+.seg button.active,
+.btn.on {
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 2px 3px rgba(107, 46, 18, 0.25),
+    0 1px 0 var(--brown);
 }
 
 .chips button.active,
-.moods button.active {
-  background: var(--orange);
-  color: #fff;
+.moods button.active,
+.seg button.active,
+.btn.on,
+.controls button.primary,
+.btn.primary {
+  background: linear-gradient(180deg, var(--amber), #e0861f);
+  color: var(--ink);
+}
+
+.btn:disabled,
+.controls button:disabled {
+  opacity: 0.45;
+  cursor: default;
+  transform: none;
+}
+
+.btn.small {
+  padding: 3px 8px 2px;
+  font-size: 11px;
+}
+
+/* Small square key: back, delete, the gear. */
+.mini-key {
+  flex: none;
+  width: 30px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  border: 2px solid var(--brown);
+  background: linear-gradient(180deg, #fffaf0, var(--cream-dark));
+  box-shadow: 0 3px 0 var(--brown);
+  transition:
+    transform 60ms,
+    box-shadow 60ms;
+}
+
+.mini-key svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mini-key.gear svg {
+  fill: var(--ink);
+  stroke: none;
+}
+
+.mini-key:active,
+.mini-key.down {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--brown);
+}
+
+.mini-key.danger.armed {
+  background: linear-gradient(180deg, #ff8a5c, #d9481f);
+}
+
+.mini-key.danger.armed svg {
+  stroke: #fff;
 }
 
 .switch {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   font-weight: 700;
 }
 
-.switch input {
-  accent-color: var(--orange);
+/* Slide switch: a brown frame with a cream knob that snaps across. */
+input.toggle {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 42px;
+  height: 22px;
+  margin: 0;
+  border-radius: 4px;
+  border: 2px solid var(--brown);
+  background: repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.12) 0 2px, transparent 2px 4px), #3a2a20;
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  transition: background-color 120ms;
+}
+
+input.toggle::before {
+  content: "";
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 18px;
+  height: 16px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #fffaf0, var(--cream-dark));
+  box-shadow: 0 1px 0 var(--brown);
+  transition: transform 110ms cubic-bezier(0.3, 1.4, 0.6, 1);
+}
+
+input.toggle:checked {
+  background: repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.1) 0 2px, transparent 2px 4px), var(--orange);
+}
+
+input.toggle:checked::before {
+  transform: translateX(19px);
 }
 
 /* ---- stations ---- */
 
 .moods {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 5px;
+  /* Three columns in a narrow window, four or more when it is wider. */
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 7px 5px;
+  padding-bottom: 2px;
 }
 
 .search {
   width: 100%;
-  padding: 7px 10px;
+  min-width: 0;
+  padding: 6px 10px;
   border-radius: 6px;
-  border: 2px solid var(--cream-dark);
+  border: 2px solid var(--brown);
   background: #fffaf0;
+  box-shadow: inset 0 2px 3px rgba(107, 46, 18, 0.18);
   color: var(--ink);
   font: inherit;
   outline: none;
@@ -509,9 +689,14 @@ input[type="range"]::-webkit-slider-thumb {
   border-color: var(--orange);
 }
 
+.search::placeholder {
+  color: #a8957e;
+}
+
 .list {
   flex: 1;
   min-height: 0;
+  min-width: 0;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -522,8 +707,10 @@ input[type="range"]::-webkit-slider-thumb {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   padding: 6px 8px;
   border-radius: 6px;
+  cursor: pointer;
 }
 
 .list li:hover {
@@ -535,10 +722,12 @@ input[type="range"]::-webkit-slider-thumb {
   color: #fff;
 }
 
-.list li.current .info {
+.list li.current .info,
+.list li.current .meta {
   color: #ffe6cc;
 }
 
+.noimg,
 .list img,
 .list .noimg {
   flex: none;
@@ -547,6 +736,12 @@ input[type="range"]::-webkit-slider-thumb {
   border-radius: 4px;
   object-fit: cover;
   background: var(--cream-dark) url("cassette.svg") center / 16px no-repeat;
+}
+
+.list.episodes img,
+.list.episodes .noimg {
+  width: 32px;
+  height: 32px;
 }
 
 .list .name {
@@ -668,7 +863,8 @@ input[type="range"]::-webkit-slider-thumb {
 }
 
 .clock {
-  font: 700 54px/1.05 var(--mono);
+  /* Smaller in a short window, without a jump. */
+  font: 700 clamp(40px, 6.5vh, 54px) / 1.05 var(--mono);
   color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
@@ -699,16 +895,11 @@ input[type="range"]::-webkit-slider-thumb {
   display: grid;
   grid-template-columns: 2fr 1fr 1fr;
   gap: 6px;
+  padding-bottom: 3px;
 }
 
-.controls button.primary {
-  background: var(--orange);
-  color: #fff;
-}
-
-.controls button:disabled {
-  opacity: 0.4;
-  cursor: default;
+.controls button {
+  padding: 7px 8px 6px;
 }
 
 .durations {
@@ -717,27 +908,52 @@ input[type="range"]::-webkit-slider-thumb {
   gap: 6px;
 }
 
-.durations label {
+.durations .field {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 3px;
   color: var(--ink-soft);
   font-size: 11px;
+  font-weight: 700;
 }
 
-.durations input {
-  width: 100%;
-  padding: 5px 6px;
+.durations .field > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* − [LCD] + : the deck's keys around a small amber display. */
+.stepper {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 22px;
+  height: 28px;
+  border: 2px solid var(--brown);
   border-radius: 6px;
-  border: 2px solid var(--cream-dark);
-  background: #fffaf0;
-  color: var(--ink);
-  font: 13px var(--mono);
-  outline: none;
+  overflow: hidden;
+  box-shadow: 0 3px 0 var(--brown);
 }
 
-.durations input:focus {
-  border-color: var(--orange);
+.stepper .step {
+  background: linear-gradient(180deg, #fffaf0, var(--cream-dark));
+  color: var(--ink);
+  font: 800 14px/1 var(--mono);
+}
+
+.stepper .step:active {
+  background: var(--cream-dark);
+  box-shadow: inset 0 2px 3px rgba(107, 46, 18, 0.3);
+}
+
+.lcd-value {
+  display: grid;
+  place-items: center;
+  background: var(--lcd);
+  border-inline: 2px solid var(--brown);
+  color: var(--lcd-text);
+  font: 700 14px var(--mono);
+  text-shadow: 0 0 6px rgba(255, 179, 71, 0.55);
 }
 
 .sleep {
@@ -777,6 +993,723 @@ input[type="range"]::-webkit-slider-thumb {
   font-weight: 600;
 }
 
+.sliders input[type="range"] {
+  min-width: 0;
+}
+
 .sliders.off {
+  opacity: 0.55;
+}
+
+/* Faders in the panel: a dark groove and a cap with a centre line. */
+.panel input[type="range"]:not(.band input)::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 4px;
+  background: #3a2a20;
+  box-shadow: inset 0 2px 2px rgba(0, 0, 0, 0.5);
+}
+
+.panel input[type="range"]:not(.band input)::-webkit-slider-thumb {
+  width: 14px;
+  height: 22px;
+  margin-top: -7px;
+  border-radius: 3px;
+  border: 2px solid var(--brown);
+  background: linear-gradient(90deg, transparent 5px, var(--brown) 5px 7px, transparent 7px), linear-gradient(180deg, #fffaf0, var(--cream-dark));
+  box-shadow: 0 2px 0 var(--brown);
+}
+
+input[type="range"]:disabled {
   opacity: 0.45;
+}
+
+/* ---- seek bar (episodes) ---- */
+
+.seek {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--lcd-dim);
+  text-shadow: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.seek-bar {
+  flex: 1;
+  position: relative;
+  height: 10px;
+  border-radius: 2px;
+  background: repeating-linear-gradient(90deg, rgba(255, 179, 71, 0.14) 0 6px, transparent 6px 8px);
+  cursor: pointer;
+  touch-action: none;
+}
+
+.seek-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: repeating-linear-gradient(90deg, var(--lcd-text) 0 6px, transparent 6px 8px);
+  box-shadow: 0 0 6px rgba(255, 179, 71, 0.5);
+}
+
+/* Episode mode: prev/next become −15 / +30 skips. */
+.skip-n {
+  display: none;
+  font: 800 13px var(--mono);
+  color: var(--ink);
+}
+
+.transport.episode .skip-n {
+  display: block;
+}
+
+.transport.episode .radio-icon {
+  display: none;
+}
+
+/* ---- library ---- */
+
+.seg {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  padding-bottom: 3px;
+}
+
+.lib-pane {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+.section + .section {
+  margin-top: 10px;
+}
+
+.section h4 {
+  margin: 2px 0 4px;
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+.hint.pad {
+  padding: 4px 8px 8px;
+}
+
+.list.episodes li {
+  align-items: center;
+}
+
+.list .ep-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.list .meta {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-soft);
+  font: 11px var(--mono);
+}
+
+.ep-bar {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--cream-dark);
+}
+
+.ep-bar div {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--orange);
+}
+
+.list li.current .ep-bar {
+  background: rgba(255, 255, 255, 0.35);
+}
+
+.list li.current .ep-bar div {
+  background: #fff;
+}
+
+.list li.done .name {
+  color: var(--ink-soft);
+}
+
+.show-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.show-head .art img,
+.show-head .art .noimg {
+  width: 38px;
+  height: 38px;
+  border-radius: 5px;
+  display: block;
+  object-fit: cover;
+}
+
+.show-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.show-title {
+  font-weight: 800;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.show-author {
+  color: var(--ink-soft);
+  font-size: 11px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.yt-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding-bottom: 3px;
+}
+
+.yt-row .btn {
+  flex: none;
+  padding: 6px 12px 5px;
+}
+
+.yt-status {
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.yt-status.error {
+  color: #b5361a;
+}
+
+.meter {
+  height: 10px;
+  border-radius: 3px;
+  border: 2px solid var(--brown);
+  background: var(--lcd);
+  overflow: hidden;
+}
+
+.meter div {
+  height: 100%;
+  background: repeating-linear-gradient(90deg, var(--lcd-text) 0 6px, transparent 6px 8px);
+  transition: width 200ms;
+}
+
+.hint.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hint.row span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---- settings ---- */
+
+.settings h3 {
+  margin: 4px 0 6px;
+  padding-bottom: 3px;
+  border-bottom: 2px dashed var(--cream-dark);
+  color: var(--brown);
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+.settings h3:not(:first-child) {
+  margin-top: 14px;
+}
+
+.settings .row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  font-weight: 600;
+}
+
+.settings .row > span:first-child {
+  min-width: 0;
+}
+
+.settings .row input[type="range"] {
+  flex: 0 1 160px;
+}
+
+.settings .chips {
+  flex-wrap: nowrap;
+}
+
+.settings .chips button {
+  padding: 3px 6px 2px;
+  font-size: 11px;
+}
+
+.select {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 2px solid var(--brown);
+  background: #fffaf0;
+  box-shadow: 0 3px 0 var(--brown);
+  color: var(--ink);
+  font: 700 12px var(--retro);
+  outline: none;
+  cursor: pointer;
+}
+
+.path {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+  color: var(--ink-soft);
+  font: 11px var(--mono);
+}
+
+.tool {
+  font: 700 11px var(--mono);
+  color: #3d7a5a;
+}
+
+.tool.missing {
+  color: #b5361a;
+}
+
+.about {
+  margin: 0 0 6px;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+/* ---- speed key on the LCD ---- */
+
+.seek .speed {
+  flex: none;
+  min-width: 36px;
+  padding: 1px 5px;
+  border: 1px solid var(--lcd-dim);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--lcd-dim);
+  font: 700 11px var(--mono);
+  cursor: pointer;
+}
+
+.seek .speed.on {
+  border-color: var(--lcd-text);
+  color: var(--lcd-text);
+  text-shadow: 0 0 6px rgba(255, 179, 71, 0.6);
+}
+
+.seek .speed[hidden] {
+  display: none;
+}
+
+/* ---- chapters and bookmarks of what plays ---- */
+
+.now-extra {
+  flex: none;
+  min-width: 0;
+  border: 2px solid var(--brown);
+  border-radius: 7px;
+  background: var(--cream-dark);
+  box-shadow: 0 2px 0 var(--brown);
+}
+
+.now-extra summary {
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-soft);
+  cursor: pointer;
+  list-style-position: inside;
+}
+
+.now-extra .count {
+  font-family: var(--mono);
+  letter-spacing: 0;
+}
+
+.now-body {
+  max-height: 168px;
+  overflow-y: auto;
+  padding: 0 6px 6px;
+}
+
+.list.marks li {
+  padding: 3px 6px;
+  gap: 8px;
+}
+
+.list.marks li.head {
+  padding: 6px 6px 2px;
+  color: var(--ink-soft);
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  cursor: default;
+}
+
+.list.marks li.head:hover,
+.list.marks li.hint:hover {
+  background: none;
+}
+
+.list.marks li.hint {
+  cursor: default;
+}
+
+.list.marks .at {
+  flex: none;
+  min-width: 52px;
+  font: 700 11px var(--mono);
+  color: var(--ink-soft);
+}
+
+.list.marks li.current .at {
+  color: inherit;
+}
+
+.list.marks .mini-key {
+  width: 24px;
+  height: 20px;
+}
+
+/* ---- library actions (OPML, own books), music ---- */
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 8px;
+}
+
+.action-status:empty {
+  display: none;
+}
+
+.action-status.error {
+  color: #b5361a;
+}
+
+.section h4 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.section h4 .btn {
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.list li .mini-key {
+  margin-inline-start: auto;
+}
+
+.list li.folder {
+  cursor: default;
+}
+
+.list li.folder .name.path {
+  font: 12px var(--mono);
+  direction: rtl;
+  text-align: left;
+}
+
+.mini-key.on {
+  background: linear-gradient(180deg, #ffc46b, var(--amber));
+  box-shadow: 0 1px 0 var(--brown);
+  transform: translateY(2px);
+}
+
+.select.short {
+  width: auto;
+  min-width: 90px;
+}
+
+.now-extra .list li:hover {
+  background: var(--cream);
+}
+
+.now-extra .list li.current {
+  background: var(--orange);
+}
+
+.seg button {
+  padding-inline: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- own stations, yt-dlp, reset ---- */
+
+.custom-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+
+.list li .mini-key.remove {
+  width: 24px;
+  height: 24px;
+  margin-inline-start: 6px;
+  font-size: 13px;
+}
+
+.tool-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tool-box .tool {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings .row .note {
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.btn.danger.armed {
+  background: linear-gradient(180deg, #e8664a, #b5361a);
+  color: #fff6e6;
+}
+
+#yt-install {
+  align-self: flex-start;
+}
+
+.settings .row > .btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* Zoomed or full screen: the deck keeps its proportions in the middle. */
+.deck,
+.panel {
+  width: 100%;
+  max-width: 588px;
+  align-self: center;
+}
+
+/* ---- download target, move menu ---- */
+
+.dl-target {
+  align-items: center;
+  flex-wrap: nowrap;
+}
+
+.dl-target .dl-label {
+  flex: none;
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 700;
+  margin-inline-end: 2px;
+}
+
+.dl-target button {
+  flex: 1 1 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.list li.move-row {
+  gap: 6px;
+  padding: 2px 6px 8px 46px;
+  cursor: default;
+  background: none;
+}
+
+.list li.move-row .btn {
+  flex: 1 1 0;
+}
+
+/* ---- the "what's new" plate: a cassette label on a dimmed deck ---- */
+
+.plate-wrap {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 44px 18px 18px;
+  background: rgba(42, 29, 22, 0.55);
+}
+
+.plate-wrap[hidden] {
+  display: none;
+}
+
+.plate {
+  width: 100%;
+  max-width: 420px;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 16px 16px;
+  border-radius: 14px;
+  border: 3px solid var(--brown);
+  background: var(--cream);
+  box-shadow: 0 6px 0 rgba(107, 46, 18, 0.45);
+  overflow: hidden;
+  animation: plate-in 220ms ease-out;
+}
+
+@keyframes plate-in {
+  from {
+    transform: translateY(14px);
+    opacity: 0;
+  }
+}
+
+/* The stripes of the cassette label. */
+.plate-stripes {
+  flex: none;
+  height: 22px;
+  margin: 0 -16px 4px;
+  background: linear-gradient(
+    180deg,
+    var(--brown) 0 6px,
+    var(--orange) 6px 12px,
+    var(--amber) 12px 18px,
+    transparent 18px
+  );
+}
+
+.plate h2 {
+  margin: 0;
+  font: 24px/1.1 "Marker Felt", "Chalkboard SE", var(--retro);
+  color: var(--ink);
+}
+
+.plate-sub {
+  font: 700 11px var(--mono);
+  color: var(--lcd-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.plate-notes {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--lcd);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.5);
+  color: var(--lcd-text);
+  font: 12px/1.45 var(--mono);
+}
+
+.plate-notes h4 {
+  margin: 8px 0 2px;
+  font: 700 12px var(--mono);
+  text-transform: uppercase;
+  color: #ffe2b0;
+}
+
+.plate-notes h4:first-child {
+  margin-top: 0;
+}
+
+.plate-notes p {
+  margin: 0 0 4px;
+}
+
+.plate-notes ul {
+  margin: 0 0 4px;
+  padding-inline-start: 16px;
+}
+
+.plate-notes li::marker {
+  content: "▸ ";
+}
+
+.plate-keys {
+  display: flex;
+  gap: 8px;
+  padding-bottom: 3px;
+}
+
+.plate-keys .btn {
+  flex: 1 1 0;
+  padding: 7px 8px 6px;
+}
+
+/* Speed key on the deck, next to the volume. */
+.key.speed-key {
+  font: 700 11px var(--mono);
+  letter-spacing: -0.02em;
+  color: var(--ink-soft);
+}
+
+.key.speed-key.on {
+  color: #b5361a;
+}
+
+/* Five keys and the volume share the row: the keys give way first,
+   the volume keeps room for its knob to travel. */
+.transport .key {
+  width: auto;
+  flex: 1 1 52px;
+  min-width: 38px;
+  max-width: 52px;
+}
+
+
+.transport .volume {
+  flex: 1 0 96px;
 }

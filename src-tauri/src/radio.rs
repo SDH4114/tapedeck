@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::io::Read;
 use std::time::Duration;
 
 pub const USER_AGENT: &str = concat!("tapedeck/", env!("CARGO_PKG_VERSION"));
@@ -184,8 +185,123 @@ pub fn by_name(query: &str) -> anyhow::Result<Vec<Station>> {
     search(&[("name", query)])
 }
 
+/// Prefix of stations the user added by hand; they are not in Radio Browser.
+pub const CUSTOM_PREFIX: &str = "custom:";
+
+/// The first stream address in an M3U or PLS playlist.
+fn playlist_entry(text: &str) -> Option<String> {
+    text.lines().map(str::trim).find_map(|line| {
+        // PLS: "File1=http://..."; M3U: a bare address line.
+        let value = match line.split_once('=') {
+            Some((key, v)) if key.to_ascii_lowercase().starts_with("file") => v.trim(),
+            _ => line,
+        };
+        (value.starts_with("http://") || value.starts_with("https://")).then(|| value.to_string())
+    })
+}
+
+fn is_hls(text: &str) -> bool {
+    text.contains("#EXT-X-")
+}
+
+/// What the address of a user's own station turned out to be.
+#[derive(Debug, PartialEq)]
+pub struct Probe {
+    pub url: String,
+    pub codec: String,
+    pub bitrate: u32,
+}
+
+fn codec_of(content_type: &str) -> Option<&'static str> {
+    let ct = content_type.to_ascii_lowercase();
+    if ct.contains("mpeg") && !ct.contains("mpegurl") {
+        Some("MP3")
+    } else if ct.contains("aac") || ct.contains("mp4") {
+        Some("AAC")
+    } else if ct.contains("ogg") {
+        Some("OGG")
+    } else if ct.contains("flac") {
+        Some("FLAC")
+    } else {
+        None
+    }
+}
+
+/// Checks a stream address before it is saved: follows one M3U/PLS playlist,
+/// refuses web pages and HLS (which the player can't play).
+pub fn probe_stream(url: &str) -> anyhow::Result<Probe> {
+    let mut url = url.trim().to_string();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .user_agent(USER_AGENT)
+        .timeout_connect(Some(Duration::from_secs(8)))
+        .timeout_recv_response(Some(Duration::from_secs(8)))
+        .timeout_per_call(None)
+        .http_status_as_error(false)
+        .build()
+        .into();
+    for _ in 0..2 {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            anyhow::bail!("Адрес должен начинаться с http:// или https://");
+        }
+        let resp = agent.get(&url).header("Icy-MetaData", "1").call()?;
+        if !resp.status().is_success() {
+            anyhow::bail!("Сервер ответил {}", resp.status());
+        }
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let ct = header("content-type")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let bitrate = header("icy-br")
+            .and_then(|b| b.split(',').next()?.trim().parse().ok())
+            .unwrap_or(0);
+        let lower = url.to_ascii_lowercase();
+        let looks_like_list = ct.contains("mpegurl")
+            || ct.contains("scpls")
+            || lower.ends_with(".m3u")
+            || lower.ends_with(".m3u8")
+            || lower.ends_with(".pls");
+        if looks_like_list {
+            let mut text = String::new();
+            resp.into_body()
+                .into_reader()
+                .take(64 * 1024)
+                .read_to_string(&mut text)?;
+            if is_hls(&text) {
+                anyhow::bail!("Это HLS-поток, он не поддерживается");
+            }
+            url = playlist_entry(&text)
+                .ok_or_else(|| anyhow::anyhow!("В плейлисте нет адреса потока"))?;
+            continue;
+        }
+        if ct.starts_with("text/html") {
+            anyhow::bail!("Это веб-страница, а не поток: нужна прямая ссылка на поток");
+        }
+        let codec = codec_of(&ct);
+        if codec.is_none() && header("icy-name").is_none() && !ct.starts_with("audio/") {
+            anyhow::bail!("Это не похоже на аудиопоток ({ct})");
+        }
+        if ct.contains("opus") {
+            anyhow::bail!("Opus не поддерживается");
+        }
+        return Ok(Probe {
+            url,
+            codec: codec.unwrap_or_default().to_string(),
+            bitrate,
+        });
+    }
+    anyhow::bail!("Плейлист ведёт на другой плейлист")
+}
+
 /// Radio Browser asks clients to report plays; failures don't matter.
 pub fn count_click(station_id: &str) {
+    if station_id.starts_with(CUSTOM_PREFIX) {
+        return;
+    }
     let agent = agent();
     for server in SERVERS {
         if agent
@@ -201,6 +317,67 @@ pub fn count_click(station_id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlists_give_the_first_stream() {
+        let m3u = "#EXTM3U\n#EXTINF:-1,Radio\nhttp://s.example/live\nhttp://s2.example/live\n";
+        assert_eq!(
+            playlist_entry(m3u).as_deref(),
+            Some("http://s.example/live")
+        );
+        let pls = "[playlist]\nNumberOfEntries=1\nFile1=https://s.example/a.mp3\nTitle1=X\n";
+        assert_eq!(
+            playlist_entry(pls).as_deref(),
+            Some("https://s.example/a.mp3")
+        );
+        assert_eq!(playlist_entry("#EXTM3U\nnothing here"), None);
+        assert!(is_hls("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nx.m3u8"));
+        assert_eq!(codec_of("audio/mpeg"), Some("MP3"));
+        assert_eq!(codec_of("audio/aacp"), Some("AAC"));
+        assert_eq!(codec_of("audio/x-mpegurl"), None);
+    }
+
+    /// Serves one canned HTTP response per connection, in order.
+    fn serve(responses: Vec<String>) -> String {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for (resp, conn) in responses.into_iter().zip(listener.incoming()) {
+                let mut conn = conn.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = conn.read(&mut buf);
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn http(ct: &str, extra: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[test]
+    fn probe_follows_a_playlist_and_refuses_pages() {
+        // The playlist is on one server and points to the stream on another.
+        let stream_base = serve(vec![http("audio/mpeg", "icy-br: 128\r\n", "ID3")]);
+        let list_base = serve(vec![http(
+            "audio/x-mpegurl",
+            "",
+            &format!("#EXTM3U\n{stream_base}/live\n"),
+        )]);
+        let p = probe_stream(&format!("{list_base}/radio.m3u")).unwrap();
+        assert_eq!(p.url, format!("{stream_base}/live"));
+        assert_eq!(p.codec, "MP3");
+        assert_eq!(p.bitrate, 128);
+
+        let page = serve(vec![http("text/html; charset=utf-8", "", "<html>")]);
+        assert!(probe_stream(&page).is_err());
+        assert!(probe_stream("ftp://x").is_err());
+    }
 
     fn raw(name: &str, url: &str, codec: &str, hls: u8, ok: u8) -> RawStation {
         RawStation {

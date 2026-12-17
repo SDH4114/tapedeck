@@ -57,6 +57,24 @@ impl Gain {
     }
 }
 
+/// A shared number without the 0..1 range of `Gain` (playback speed).
+#[derive(Clone)]
+pub struct SharedF32(Arc<AtomicU32>);
+
+impl SharedF32 {
+    pub fn new(v: f32) -> Self {
+        Self(Arc::new(AtomicU32::new(v.to_bits())))
+    }
+
+    pub fn set(&self, v: f32) {
+        self.0.store(v.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+}
+
 /// One-pole glide towards a target: removes clicks when a gain jumps.
 pub struct Smoother {
     pub value: f32,

@@ -9,6 +9,8 @@ use tauri::{AppHandle, Wry};
 
 const TRAY_ID: &str = "main";
 const TOOLTIP_MAX_CHARS: usize = 60;
+/// The menu bar has little room; longer track names end with "…".
+const TRACK_MAX_CHARS: usize = 32;
 
 /// Menu labels: show, play/stop, quit. Same language ids as `ui/i18n.js`.
 fn labels(lang: &str) -> [&'static str; 3] {
@@ -111,39 +113,68 @@ fn shorten(s: &str, max: usize) -> String {
 
 /// Tooltip: what is playing, or just the app name.
 pub fn tooltip(player: &PlayerState) -> String {
-    let Some(station) = player.station.as_ref() else {
+    if !matches!(
+        player.status,
+        Status::Playing | Status::Connecting | Status::Error
+    ) {
         return "Tapedeck".into();
-    };
-    let text = match player.status {
-        Status::Playing => match &player.title {
-            Some(title) => format!("{title} · {}", station.name),
-            None => station.name.clone(),
-        },
-        Status::Connecting | Status::Error => station.name.clone(),
-        Status::Stopped => return "Tapedeck".into(),
+    }
+    let text = if let Some(ep) = &player.episode {
+        format!("{} · {}", ep.title, ep.show_title)
+    } else if let Some(station) = &player.station {
+        match (&player.status, &player.title) {
+            (Status::Playing, Some(title)) => format!("{title} · {}", station.name),
+            _ => station.name.clone(),
+        }
+    } else {
+        return "Tapedeck".into();
     };
     shorten(&text, TOOLTIP_MAX_CHARS)
 }
 
-/// Text next to the icon: the pomodoro clock while a session is set.
-pub fn title(focus: &FocusState) -> Option<String> {
-    if focus.phase == Phase::Idle {
+/// What is playing, as the LCD shows it: the song from the stream, else the
+/// station; the episode or track title. None when nothing plays.
+pub fn now_playing(player: &PlayerState) -> Option<String> {
+    if player.status != Status::Playing {
         return None;
     }
-    let mark = if !focus.running {
-        "‖"
-    } else if focus.phase.is_break() {
-        "○"
+    let text = if let Some(ep) = &player.episode {
+        ep.title.clone()
     } else {
-        "●"
+        let station = player.station.as_ref()?;
+        player
+            .title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| station.name.clone())
     };
-    Some(format!("{mark} {}", focus::clock(focus.remaining_secs)))
+    Some(format!("♪ {}", shorten(text.trim(), TRACK_MAX_CHARS)))
 }
 
-pub fn update(app: &AppHandle, player: &PlayerState, focus: &FocusState) {
+/// Text next to the icon: the pomodoro clock while a session is set, and the
+/// song when `show_track` is on (a setting).
+pub fn title(focus: &FocusState, player: &PlayerState, show_track: bool) -> Option<String> {
+    let clock = (focus.phase != Phase::Idle).then(|| {
+        let mark = if !focus.running {
+            "‖"
+        } else if focus.phase.is_break() {
+            "○"
+        } else {
+            "●"
+        };
+        format!("{mark} {}", focus::clock(focus.remaining_secs))
+    });
+    let track = show_track.then(|| now_playing(player)).flatten();
+    match (clock, track) {
+        (Some(c), Some(t)) => Some(format!("{c}  {t}")),
+        (c, t) => c.or(t),
+    }
+}
+
+pub fn update(app: &AppHandle, player: &PlayerState, focus: &FocusState, show_track: bool) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let _ = tray.set_tooltip(Some(tooltip(player)));
-        let _ = tray.set_title(title(focus));
+        let _ = tray.set_title(title(focus, player, show_track));
     }
 }
 
@@ -169,6 +200,12 @@ mod tests {
             title: title.map(Into::into),
             error: None,
             volume: 0.5,
+            episode: None,
+            position_secs: 0.0,
+            duration_secs: None,
+            ended: false,
+            chapters: Vec::new(),
+            speed: 1.0,
         }
     }
 
@@ -180,6 +217,7 @@ mod tests {
             done: 0,
             config: PomodoroConfig::default(),
             sleep_remaining_secs: None,
+            sleep_chapter: false,
         }
     }
 
@@ -191,6 +229,24 @@ mod tests {
         );
         assert_eq!(tooltip(&player(Status::Connecting, None)), "Lofi 24/7");
         assert_eq!(tooltip(&player(Status::Stopped, Some("Song"))), "Tapedeck");
+        let mut ep = player(Status::Playing, None);
+        ep.station = None;
+        ep.episode = Some(crate::shelf::Episode {
+            id: "e".into(),
+            show_id: "s".into(),
+            show_title: "Show".into(),
+            kind: crate::shelf::ShowKind::Podcast,
+            title: "Episode".into(),
+            url: String::new(),
+            artwork: String::new(),
+            duration_secs: None,
+            published: None,
+            position_secs: 0.0,
+            done: false,
+        });
+        assert_eq!(tooltip(&ep), "Episode · Show");
+        ep.status = Status::Paused;
+        assert_eq!(tooltip(&ep), "Tapedeck");
         let long = "x".repeat(100);
         assert_eq!(
             tooltip(&player(Status::Playing, Some(&long)))
@@ -202,19 +258,44 @@ mod tests {
 
     #[test]
     fn title_marks_focus_break_and_pause() {
-        assert_eq!(title(&focus_at(Phase::Idle, false)), None);
+        let idle = player(Status::Stopped, None);
+        assert_eq!(title(&focus_at(Phase::Idle, false), &idle, true), None);
         assert_eq!(
-            title(&focus_at(Phase::Focus, true)).as_deref(),
+            title(&focus_at(Phase::Focus, true), &idle, false).as_deref(),
             Some("● 24:13")
         );
         assert_eq!(
-            title(&focus_at(Phase::ShortBreak, true)).as_deref(),
+            title(&focus_at(Phase::ShortBreak, true), &idle, false).as_deref(),
             Some("○ 24:13")
         );
         assert_eq!(
-            title(&focus_at(Phase::Focus, false)).as_deref(),
+            title(&focus_at(Phase::Focus, false), &idle, false).as_deref(),
             Some("‖ 24:13")
         );
+    }
+
+    #[test]
+    fn title_shows_the_song_only_when_asked() {
+        let song = player(Status::Playing, Some("Artist - Song"));
+        let idle = focus_at(Phase::Idle, false);
+        assert_eq!(title(&idle, &song, false), None);
+        assert_eq!(
+            title(&idle, &song, true).as_deref(),
+            Some("♪ Artist - Song")
+        );
+        assert_eq!(
+            title(&focus_at(Phase::Focus, true), &song, true).as_deref(),
+            Some("● 24:13  ♪ Artist - Song")
+        );
+        // No song from the stream: the station name, as on the LCD.
+        let station = player(Status::Playing, None);
+        assert_eq!(title(&idle, &station, true).as_deref(), Some("♪ Lofi 24/7"));
+        // Stopped: nothing.
+        let stopped = player(Status::Stopped, Some("Artist - Song"));
+        assert_eq!(title(&idle, &stopped, true), None);
+        let long = player(Status::Playing, Some(&"x".repeat(100)));
+        let t = title(&idle, &long, true).unwrap();
+        assert_eq!(t.chars().count(), 2 + TRACK_MAX_CHARS);
     }
 
     #[test]

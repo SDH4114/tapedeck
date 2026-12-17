@@ -8,8 +8,10 @@
   </head>
   <body>
     <header class="titlebar" data-tauri-drag-region>
-      <select class="lang" id="lang" data-i18n-title="language"></select>
       <span class="brand" data-tauri-drag-region>tapedeck<em data-tauri-drag-region>C-90</em></span>
+      <button class="mini-key gear" id="settings-btn" data-i18n-title="settings">
+        <svg viewBox="0 0 24 24"><path d="M10.3 2h3.4l.5 2.6c.6.2 1.2.5 1.7.9l2.5-.9 1.7 2.9-2 1.7c.1.6.1 1.2 0 1.8l2 1.7-1.7 2.9-2.5-.9c-.5.4-1.1.7-1.7.9l-.5 2.6h-3.4l-.5-2.6c-.6-.2-1.2-.5-1.7-.9l-2.5.9-1.7-2.9 2-1.7a5.6 5.6 0 0 1 0-1.8l-2-1.7 1.7-2.9 2.5.9c.5-.4 1.1-.7 1.7-.9zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z" transform="translate(0 1)" /></svg>
+      </button>
     </header>
 
     <section class="deck">
@@ -66,24 +68,35 @@
           <span class="lcd-tags" id="lcd-tags"></span>
         </div>
         <canvas class="spectrum" id="spectrum" width="760" height="92"></canvas>
+        <div class="seek" id="seek" hidden>
+          <span id="pos">0:00</span>
+          <div class="seek-bar" id="seek-bar" data-i18n-title="seek_hint"><div class="seek-fill" id="seek-fill"></div></div>
+          <span id="dur">--:--</span>
+        </div>
       </div>
 
       <div class="transport">
         <button class="key" id="prev" data-i18n-title="prev">
-          <svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z" /></svg>
+          <svg viewBox="0 0 24 24" class="radio-icon"><path d="M6 5h2v14H6zM20 5v14L9 12z" /></svg>
+          <span class="skip-n" id="prev-n"></span>
         </button>
         <button class="key play" id="play" data-i18n-title="play">
           <svg viewBox="0 0 24 24" id="icon-play"><path d="M7 4v16l13-8z" /></svg>
           <svg viewBox="0 0 24 24" id="icon-stop" hidden><path d="M6 6h12v12H6z" /></svg>
+          <svg viewBox="0 0 24 24" id="icon-pause" hidden><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>
         </button>
         <button class="key" id="next" data-i18n-title="next">
-          <svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z" /></svg>
+          <svg viewBox="0 0 24 24" class="radio-icon"><path d="M16 5h2v14h-2zM4 5v14l11-7z" /></svg>
+          <span class="skip-n" id="next-n"></span>
         </button>
         <button class="key fav" id="fav" data-i18n-title="fav">
-          <svg viewBox="0 0 24 24">
+          <svg viewBox="0 0 24 24" id="icon-heart">
             <path d="M12 20s-7-4.4-9.2-9C1.4 8 3.2 4.5 6.6 4.5c2 0 3.4 1.1 4.4 2.6.5.8 1.5.8 2 0 1-1.5 2.4-2.6 4.4-2.6 3.4 0 5.2 3.5 3.8 6.5C19 15.6 12 20 12 20z" />
           </svg>
+          <svg viewBox="0 0 24 24" id="icon-bookmark" hidden><path d="M6 3h12v18l-6-4.5L6 21z" /></svg>
+          <svg viewBox="0 0 24 24" id="icon-shuffle" hidden><path d="M3 6h4l9 12h3v-2.5L22.5 19 19 22.5V20h-4L6 8H3zM3 16h3l2.2-2.9 1.3 1.7L7 18H3zM15 4h4V1.5L22.5 5 19 8.5V6h-3l-2.3 3-1.2-1.7z" /></svg>
         </button>
+        <button class="key speed-key" id="speed" data-i18n-title="speed_title">1×</button>
         <label class="volume">
           <span>VOL</span>
           <input type="range" id="volume" min="0" max="100" value="70" data-i18n-title="volume" />
@@ -93,7 +106,8 @@
 
     <nav class="tabs" id="tabs">
       <button data-view="radio" class="active" data-i18n="tab_radio"></button>
-      <button data-view="eq" data-i18n="tab_eq"></button>
+      <button data-view="library" data-i18n="tab_library"></button>
+      <button data-view="eq" data-i18n="tab_eq_short"></button>
       <button data-view="focus"><span data-i18n="tab_focus"></span><span class="badge" id="focus-badge" hidden></span></button>
       <button data-view="ambient"><span data-i18n="tab_ambient"></span><span class="dot" id="ambient-dot" hidden></span></button>
     </nav>
@@ -102,17 +116,132 @@
       <section class="view" id="view-radio">
         <nav class="moods" id="moods"></nav>
         <input class="search" id="search" type="search" data-i18n-placeholder="search" />
+        <form class="custom-form" id="custom-form" hidden>
+          <input class="search" id="custom-name" type="text" data-i18n-placeholder="custom_name" maxlength="120" spellcheck="false" />
+          <div class="yt-row">
+            <input class="search" id="custom-url" type="url" data-i18n-placeholder="custom_url" spellcheck="false" />
+            <button class="btn primary" id="custom-add" type="submit" data-i18n="custom_add"></button>
+          </div>
+          <div class="yt-status" id="custom-status" hidden></div>
+        </form>
         <ul class="list" id="list"></ul>
         <div class="empty" id="empty" hidden></div>
       </section>
 
+      <section class="view" id="view-library" hidden>
+        <div class="seg" id="lib-seg">
+          <button data-seg="podcast" data-i18n="seg_podcasts"></button>
+          <button data-seg="book" data-i18n="seg_books"></button>
+          <button data-seg="music" data-i18n="seg_music"></button>
+          <button data-seg="download" data-i18n="seg_downloads"></button>
+        </div>
+
+        <details class="now-extra" id="now-extra" hidden>
+          <summary><span data-i18n="now_extra"></span><span class="count" id="now-count"></span></summary>
+          <div class="now-body">
+            <ul class="list marks" id="now-chapters"></ul>
+            <ul class="list marks" id="now-bookmarks"></ul>
+          </div>
+        </details>
+
+        <div class="lib-pane" id="lib-browse">
+          <input class="search" id="lib-search" type="search" />
+          <div class="scroll" id="lib-list"></div>
+        </div>
+
+        <div class="lib-pane" id="lib-show" hidden>
+          <div class="show-head">
+            <button class="mini-key" id="show-back" data-i18n-title="back">
+              <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg>
+            </button>
+            <span class="art" id="show-art"></span>
+            <div class="show-text">
+              <div class="show-title" id="show-title"></div>
+              <div class="show-author" id="show-author"></div>
+            </div>
+            <button class="btn small" id="show-sub"></button>
+          </div>
+          <div class="scroll"><ul class="list episodes" id="episodes"></ul></div>
+          <div class="empty" id="episodes-empty" hidden></div>
+        </div>
+
+        <div class="lib-pane" id="lib-music" hidden>
+          <div class="yt-row">
+            <input class="search" id="music-filter" type="search" data-i18n-placeholder="filter_tracks" />
+            <button class="mini-key" id="music-shuffle" data-i18n-title="shuffle">
+              <svg viewBox="0 0 24 24"><path d="M3 6h4l9 12h3v-2.5L22.5 19 19 22.5V20h-4L6 8H3zM3 16h3l2.2-2.9 1.3 1.7L7 18H3zM15 4h4V1.5L22.5 5 19 8.5V6h-3l-2.3 3-1.2-1.7z" /></svg>
+            </button>
+            <button class="mini-key" id="music-repeat" data-i18n-title="repeat">
+              <svg viewBox="0 0 24 24"><path d="M5 11V8a3 3 0 0 1 3-3h9V2.5L20.5 6 17 9.5V7H8a1 1 0 0 0-1 1v3zM19 13v3a3 3 0 0 1-3 3H7v2.5L3.5 18 7 14.5V17h9a1 1 0 0 0 1-1v-3z" /></svg>
+            </button>
+            <button class="mini-key" id="music-add" data-i18n-title="add_folder">
+              <svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z" /></svg>
+            </button>
+          </div>
+          <div class="scroll" id="music-list"></div>
+        </div>
+
+        <div class="lib-pane" id="lib-downloads" hidden>
+          <div class="chips dl-target" id="yt-target">
+            <span class="dl-label" data-i18n="dl_to"></span>
+            <button data-target="podcast" data-i18n="seg_podcasts"></button>
+            <button data-target="music" data-i18n="seg_music"></button>
+            <button data-target="book" data-i18n="seg_books"></button>
+          </div>
+          <div class="yt-row">
+            <input class="search" id="yt-url" type="url" data-i18n-placeholder="yt_placeholder" spellcheck="false" />
+            <button class="btn primary" id="yt-go" data-i18n="yt_download"></button>
+          </div>
+          <div class="yt-status" id="yt-status" hidden></div>
+          <button class="btn small" id="yt-install" data-i18n="ytdlp_install" hidden></button>
+          <div class="meter" id="yt-meter" hidden><div id="yt-meter-fill"></div></div>
+          <div class="scroll"><ul class="list episodes" id="downloads"></ul></div>
+          <div class="empty" id="downloads-empty" data-i18n="no_downloads" hidden></div>
+          <div class="hint row"><span id="yt-hint"></span><button class="btn small" id="open-folder" data-i18n="open_folder"></button></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-settings" hidden>
+        <div class="scroll settings">
+          <h3 data-i18n="set_general"></h3>
+          <label class="row"><span data-i18n="language"></span><select class="select" id="lang"></select></label>
+          <label class="row"><span data-i18n="set_sounds"></span><input type="checkbox" class="toggle" id="pref-sounds" /></label>
+          <label class="row"><span data-i18n="set_sounds_volume"></span><input type="range" id="pref-sounds-volume" min="0" max="100" /></label>
+          <label class="row"><span data-i18n="set_tray_track"></span><input type="checkbox" class="toggle" id="pref-tray-track" /></label>
+
+          <h3 data-i18n="set_playback"></h3>
+          <div class="row"><span data-i18n="set_skip_back"></span><div class="chips" id="pref-back"></div></div>
+          <div class="row"><span data-i18n="set_skip_fwd"></span><div class="chips" id="pref-fwd"></div></div>
+          <label class="row"><span data-i18n="set_autoplay"></span><input type="checkbox" class="toggle" id="pref-autoplay" /></label>
+          <label class="row"><span data-i18n="set_speed"></span><select class="select short" id="pref-speed"></select></label>
+          <label class="row"><span data-i18n="set_trim"></span><input type="checkbox" class="toggle" id="pref-trim" /></label>
+
+          <h3 data-i18n="set_music"></h3>
+          <div class="row"><span data-i18n="set_lofi_folder"></span><span class="path" id="pref-lofi"></span></div>
+          <div class="row"><span></span><button class="btn small" id="pref-lofi-open" data-i18n="open_folder"></button></div>
+
+          <h3 data-i18n="set_downloads"></h3>
+          <label class="row"><span data-i18n="set_compact"></span><input type="checkbox" class="toggle" id="pref-compact" /></label>
+          <div class="row"><span data-i18n="set_folder"></span><span class="path" id="pref-folder"></span></div>
+          <div class="row"><span>yt-dlp</span><span class="tool-box"><span class="tool" id="tool-ytdlp"></span><button class="btn small" id="ytdlp-btn"></button></span></div>
+          <p class="about" data-i18n="ytdlp_hint"></p>
+
+          <h3 data-i18n="reset_settings"></h3>
+          <div class="row"><span class="note" data-i18n="reset_hint"></span><button class="btn small danger" id="reset-btn" data-i18n="reset"></button></div>
+
+          <h3 data-i18n="set_about"></h3>
+          <p class="about" id="about"></p>
+          <div class="row"><span class="note" id="update-status"></span><button class="btn small" id="update-check" data-i18n="update_check"></button></div>
+          <div class="row"><button class="btn small" id="source-link" data-i18n="source_code"></button></div>
+        </div>
+      </section>
+
       <section class="view" id="view-eq" hidden>
         <div class="eq-head">
-          <label class="switch"><input type="checkbox" id="eq-on" /><span data-i18n="tab_eq"></span></label>
+          <label class="switch"><input type="checkbox" class="toggle" id="eq-on" /><span data-i18n="tab_eq"></span></label>
           <div class="chips" id="eq-presets"></div>
         </div>
         <div class="eq" id="eq-sliders"></div>
-        <div class="hint" data-i18n="eq_hint"></div>
       </section>
 
       <section class="view" id="view-focus" hidden>
@@ -127,10 +256,10 @@
           <button id="focus-reset" data-i18n="reset"></button>
         </div>
         <div class="durations">
-          <label><span data-i18n="cfg_focus"></span><input type="number" id="cfg-focus" min="1" max="180" /></label>
-          <label><span data-i18n="cfg_short"></span><input type="number" id="cfg-short" min="1" max="60" /></label>
-          <label><span data-i18n="cfg_long"></span><input type="number" id="cfg-long" min="1" max="90" /></label>
-          <label><span data-i18n="cfg_every"></span><input type="number" id="cfg-every" min="1" max="12" /></label>
+          <div class="field"><span data-i18n="cfg_focus"></span><div class="stepper" id="cfg-focus" data-key="focus_min" data-min="1" data-max="180"></div></div>
+          <div class="field"><span data-i18n="cfg_short"></span><div class="stepper" id="cfg-short" data-key="short_break_min" data-min="1" data-max="60"></div></div>
+          <div class="field"><span data-i18n="cfg_long"></span><div class="stepper" id="cfg-long" data-key="long_break_min" data-min="1" data-max="90"></div></div>
+          <div class="field"><span data-i18n="cfg_every"></span><div class="stepper" id="cfg-every" data-key="long_break_every" data-min="1" data-max="12"></div></div>
         </div>
         <div class="sleep">
           <div class="sleep-head">
@@ -142,13 +271,25 @@
       </section>
 
       <section class="view" id="view-ambient" hidden>
-        <label class="switch"><input type="checkbox" id="ambient-on" /><span data-i18n="ambient_on"></span></label>
+        <label class="switch"><input type="checkbox" class="toggle" id="ambient-on" /><span data-i18n="ambient_on"></span></label>
         <div class="sliders" id="ambient-sliders"></div>
-        <div class="hint" data-i18n="ambient_hint"></div>
       </section>
     </main>
 
+    <div class="plate-wrap" id="plate" hidden>
+      <div class="plate" role="dialog" aria-modal="true" aria-labelledby="plate-title">
+        <div class="plate-stripes"></div>
+        <h2 id="plate-title"></h2>
+        <div class="plate-sub" id="plate-sub"></div>
+        <div class="plate-notes" id="plate-notes"></div>
+        <div class="yt-status" id="plate-status" hidden></div>
+        <div class="meter" id="plate-meter" hidden><div id="plate-meter-fill"></div></div>
+        <div class="plate-keys" id="plate-keys"></div>
+      </div>
+    </div>
+
     <script src="i18n.js"></script>
+    <script src="sfx.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

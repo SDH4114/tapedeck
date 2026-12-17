@@ -8,9 +8,12 @@ use tauri::window::Color;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const LABEL: &str = "main";
-pub const DEFAULT_SIZE: (f64, f64) = (440.0, 780.0);
-pub const MIN_SIZE: (f64, f64) = (400.0, 700.0);
-pub const MAX_SIZE: (f64, f64) = (620.0, 1400.0);
+/// One fixed size (Haos: a cassette that changed with the window looked bad;
+/// at this size it is shown whole and every tab fits). Saved sizes from older
+/// versions are clamped to it.
+pub const DEFAULT_SIZE: (f64, f64) = (440.0, 820.0);
+pub const MIN_SIZE: (f64, f64) = DEFAULT_SIZE;
+pub const MAX_SIZE: (f64, f64) = DEFAULT_SIZE;
 /// How much of the title bar must stay on a screen for a saved spot to be reused.
 const VISIBLE_MARGIN: f64 = 80.0;
 /// The page background, shown while the web view loads.
@@ -122,6 +125,7 @@ pub fn open(app: &AppHandle, saved: Option<WindowGeometry>) -> tauri::Result<()>
         .inner_size(width, height)
         .min_inner_size(MIN_SIZE.0, MIN_SIZE.1)
         .max_inner_size(MAX_SIZE.0, MAX_SIZE.1)
+        .resizable(false)
         .maximizable(false)
         .background_color(BACKGROUND);
     builder = match saved.filter(|g| g.is_reachable(&screens(app))) {

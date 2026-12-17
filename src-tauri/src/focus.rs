@@ -219,6 +219,8 @@ pub struct FocusState {
     pub done: u32,
     pub config: PomodoroConfig,
     pub sleep_remaining_secs: Option<u64>,
+    /// Pause at the end of the current chapter (set by the app, not the timer).
+    pub sleep_chapter: bool,
 }
 
 /// Whole seconds, rounded up, so a fresh 25:00 timer does not show 24:59.
@@ -234,6 +236,7 @@ pub fn snapshot(p: &Pomodoro, s: &SleepTimer, now: Instant) -> FocusState {
         done: p.done(),
         config: p.config(),
         sleep_remaining_secs: s.remaining(now).map(ceil_secs),
+        sleep_chapter: false,
     }
 }
 
