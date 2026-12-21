@@ -1,9 +1,11 @@
 pub mod ambient;
 pub mod analyzer;
+pub mod browsers;
 pub mod chapters;
 pub mod dsp;
 pub mod eq;
 pub mod focus;
+pub mod fragments;
 pub mod icy;
 pub mod local;
 mod media;
@@ -17,6 +19,8 @@ mod tray;
 pub mod update;
 mod window;
 pub mod youtube;
+pub mod ytcache;
+pub mod ytlist;
 
 use ambient::{ChimeKind, Sound};
 use analyzer::{Analyzer, N_BANDS};
@@ -78,6 +82,7 @@ struct AppState {
     music_dirty: AtomicBool,
     /// Pause at the end of the current chapter or file.
     sleep_chapter: AtomicBool,
+    yt_lists: Arc<ytcache::ListCache>,
 }
 
 /// What `track_progress` last wrote, to save only on real change.
@@ -131,6 +136,11 @@ impl AppState {
             .insert(repo, (Instant::now(), release));
     }
 
+    /// The `--cookies-from-browser` value for the chosen browser, if any.
+    fn yt_cookies(&self) -> Option<String> {
+        browsers::resolve(&self.prefs().yt_browser, &home_dir())
+    }
+
     fn prefs(&self) -> Prefs {
         self.settings.lock().unwrap().prefs.clone()
     }
@@ -158,7 +168,7 @@ impl AppState {
             saved.ended_handled = Some(ep.id.clone());
             saved.episode = None;
             drop(saved);
-            if ep.kind != ShowKind::Music {
+            if ep.keeps_spot() {
                 self.change_library(|lib| lib.mark_done(&ep, unix_now()));
             }
             // "Sleep at the end of the chapter": the file's end is that end.
@@ -169,7 +179,7 @@ impl AppState {
             return;
         }
         saved.ended_handled = None;
-        if ep.kind == ShowKind::Music {
+        if !ep.keeps_spot() {
             return;
         }
         let changed = saved.episode.as_deref() != Some(ep.id.as_str())
@@ -191,7 +201,7 @@ impl AppState {
         let s = self.player.state();
         if let Some(ep) = s
             .episode
-            .filter(|e| e.kind != ShowKind::Music)
+            .filter(Episode::keeps_spot)
             .filter(|_| !s.ended && s.status != Status::Connecting)
         {
             self.change_library(|lib| {
@@ -200,24 +210,36 @@ impl AppState {
         }
     }
 
-    /// After an item ends: the next track of the music queue (from the top
-    /// again with repeat on), or the next chapter of a book.
+    /// After an item ends: the next track of the music or YouTube queue (from
+    /// the top again with repeat on), or the next chapter of a book or long video.
     fn advance_queue(&self, ended: &Episode) {
         let prefs = self.prefs();
-        match ended.kind {
-            ShowKind::Music => {
-                if let Some(next) = self.queue_neighbour(ended, 1, prefs.repeat) {
-                    self.player.play_episode(next, 0.0);
-                }
+        if ended.plays_as_track() {
+            if let Some(next) = self.queue_neighbour(ended, 1, prefs.repeat) {
+                self.play_from_queue(next, 0.0);
             }
-            ShowKind::Book if prefs.autoplay_chapters => {
-                if let Some(next) = self.queue_neighbour(ended, 1, false) {
-                    let at = self.library.lock().unwrap().resume_at(&next);
-                    self.player.play_episode(next, at);
-                }
-            }
-            _ => {}
+            return;
         }
+        if matches!(ended.kind, ShowKind::Book | ShowKind::Youtube)
+            && prefs.autoplay_chapters
+            && let Some(next) = self.queue_neighbour(ended, 1, false)
+        {
+            let at = self.library.lock().unwrap().resume_at(&next);
+            self.play_from_queue(next, at);
+        }
+    }
+
+    /// Plays an item of the queue; for YouTube the two after it are resolved
+    /// meanwhile, so going on takes about a second.
+    fn play_from_queue(&self, episode: Episode, at: f64) {
+        let repeat = self.prefs().repeat;
+        let after: Vec<String> = [1, 2]
+            .into_iter()
+            .filter_map(|n| self.queue_neighbour(&episode, n, repeat))
+            .filter_map(|e| e.url.strip_prefix("yt:").map(str::to_string))
+            .collect();
+        self.player.play_episode(episode, at);
+        youtube::Resolver::global().prefetch(&after);
     }
 
     fn queue_neighbour(&self, current: &Episode, delta: i64, wrap: bool) -> Option<Episode> {
@@ -250,11 +272,11 @@ impl AppState {
     /// Previous/next: another station for radio, a skip back or forward in an episode.
     fn step(&self, delta: i32) {
         let s = self.player.state();
-        if let Some(ep) = s.episode.as_ref().filter(|e| e.kind == ShowKind::Music) {
+        if let Some(ep) = s.episode.as_ref().filter(|e| e.plays_as_track()) {
             if delta < 0 && s.position_secs > RESTART_TRACK_SECS {
                 self.player.play_episode(ep.clone(), 0.0);
             } else if let Some(next) = self.queue_neighbour(ep, i64::from(delta.signum()), true) {
-                self.player.play_episode(next, 0.0);
+                self.play_from_queue(next, 0.0);
             }
             return;
         }
@@ -496,6 +518,10 @@ impl AppState {
     fn apply_playback_prefs(&self, prefs: &Prefs) {
         self.player.set_speed(prefs.speed);
         self.player.set_trim_silence(prefs.trim_silence);
+        let cookies = browsers::resolve(&prefs.yt_browser, &home_dir());
+        // Another account: lists read with the old cookies go.
+        self.yt_lists.set_browser(cookies.clone());
+        youtube::Resolver::configure(self.bin_dir.clone(), cookies);
     }
 
     /// Radio ducks on breaks; the sleep fade lowers radio and ambient together.
@@ -798,24 +824,44 @@ fn reveal_file(path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// The queue shuffled (Fisher–Yates) with the chosen item first.
+fn shuffled(mut queue: Vec<Episode>, first: &str) -> Vec<Episode> {
+    let mut rng = dsp::Rng::new(unix_now() as u32 | 1);
+    for i in (1..queue.len()).rev() {
+        let j = (rng.next_u32() as usize) % (i + 1);
+        queue.swap(i, j);
+    }
+    if let Some(i) = queue.iter().position(|e| e.id == first) {
+        let chosen = queue.remove(i);
+        queue.insert(0, chosen);
+    }
+    queue
+}
+
 /// Plays a track; the queue is the list on screen, shuffled when shuffle is on.
 #[tauri::command]
 fn play_music(episode: Episode, queue: Vec<Episode>, state: tauri::State<'_, AppState>) {
-    let mut queue = queue;
-    if state.prefs().shuffle {
-        let mut rng = dsp::Rng::new(unix_now() as u32 | 1);
-        // Fisher–Yates, then the chosen track goes first.
-        for i in (1..queue.len()).rev() {
-            let j = (rng.next_u32() as usize) % (i + 1);
-            queue.swap(i, j);
-        }
-        if let Some(i) = queue.iter().position(|e| e.id == episode.id) {
-            let chosen = queue.remove(i);
-            queue.insert(0, chosen);
-        }
-    }
+    let queue = if state.prefs().shuffle {
+        shuffled(queue, &episode.id)
+    } else {
+        queue
+    };
     *state.queue.lock().unwrap() = queue;
     state.player.play_episode(episode, 0.0);
+}
+
+/// Plays a YouTube video; `queue` is the playable list on screen. Short videos
+/// play on like music (shuffled when shuffle is on), long ones resume where they stopped.
+#[tauri::command]
+fn play_youtube(episode: Episode, queue: Vec<Episode>, state: tauri::State<'_, AppState>) {
+    let queue = if episode.plays_as_track() && state.prefs().shuffle {
+        shuffled(queue, &episode.id)
+    } else {
+        queue
+    };
+    let at = state.library.lock().unwrap().resume_at(&episode);
+    *state.queue.lock().unwrap() = queue;
+    state.play_from_queue(episode, at);
 }
 
 /// Asks for an audiobook file (M4B, MP3…) or folder and adds it to the books.
@@ -1372,12 +1418,27 @@ async fn ytdlp_install(
 
 /// Updates the app's own yt-dlp; returns the version after it.
 #[tauri::command]
-async fn ytdlp_update(state: tauri::State<'_, AppState>) -> Result<String, String> {
+async fn ytdlp_update(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<String, String> {
     if state.downloading.swap(true, Ordering::SeqCst) {
         return Err("Уже идёт загрузка".into());
     }
     let bin_dir = state.bin_dir.clone();
-    let result = blocking(move || youtube::update(&youtube::Tools::find(&bin_dir))).await;
+    let result = blocking(move || {
+        let mut last = -1.0f32;
+        youtube::update(&bin_dir, &youtube::Tools::find(&bin_dir), |progress| {
+            if progress - last >= 0.01 || progress >= 1.0 {
+                last = progress;
+                let _ = app.emit(
+                    "download-progress",
+                    DownloadProgress {
+                        stage: youtube::Stage::Install,
+                        progress,
+                    },
+                );
+            }
+        })
+    })
+    .await;
     state.downloading.store(false, Ordering::SeqCst);
     result
 }
@@ -1607,6 +1668,138 @@ fn set_prefs(prefs: Prefs, app: AppHandle, state: tauri::State<'_, AppState>) ->
     // The song in the menu bar may have been switched on or off.
     update_tray(&app);
     prefs
+}
+
+// ---- YouTube account ----
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
+}
+
+#[tauri::command]
+fn yt_browsers() -> Vec<browsers::BrowserChoice> {
+    browsers::available(&home_dir(), std::path::Path::new("/Applications"))
+}
+
+/// One page of a YouTube list: the cached one at once (`fresh` says whether to
+/// ask again), or with `refresh` a new one.
+#[tauri::command]
+async fn yt_collection(
+    source: ytlist::Source,
+    page: u32,
+    refresh: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<ytcache::Listed, String> {
+    let mut listed = read_yt_list(&state, source, page, refresh).await?;
+    listed.items = annotate_items(&state, listed.items);
+    Ok(listed)
+}
+
+async fn read_yt_list(
+    state: &AppState,
+    source: ytlist::Source,
+    page: u32,
+    refresh: bool,
+) -> Result<ytcache::Listed, String> {
+    let lists = state.yt_lists.clone();
+    let bin_dir = state.bin_dir.clone();
+    let cookies = state.yt_cookies();
+    blocking(move || {
+        lists.read(&source, page, refresh, unix_now(), || {
+            ytlist::list(
+                &youtube::Tools::find(&bin_dir),
+                cookies.as_deref(),
+                &source,
+                page,
+            )
+        })
+    })
+    .await
+}
+
+/// Resolves videos the user is likely to play next (the top of a list, the row
+/// under the pointer), so a click starts at once.
+#[tauri::command]
+fn yt_prefetch(ids: Vec<String>) {
+    let ids: Vec<String> = ids
+        .into_iter()
+        .filter(|id| youtube::is_video_id(id))
+        .take(6)
+        .collect();
+    youtube::Resolver::global().prefetch(&ids);
+}
+
+/// Saved spots and "played" marks on the videos of a list.
+fn annotate_items(state: &AppState, mut items: Vec<ytlist::Item>) -> Vec<ytlist::Item> {
+    let lib = state.library.lock().unwrap();
+    for item in &mut items {
+        if let ytlist::Item::Video { episode, .. } = item {
+            lib.annotate(std::slice::from_mut(episode));
+        }
+    }
+    items
+}
+
+#[derive(Serialize)]
+struct YtAccount {
+    /// The browser's name, or None when no cookies are used.
+    browser: Option<String>,
+    signed_in: bool,
+    message: Option<String>,
+    /// False: known from an earlier run, worth checking with `refresh`.
+    fresh: bool,
+}
+
+/// Whether the chosen browser's cookies open the Liked list. That list is kept,
+/// so the check also loads it, and a known account is answered at once.
+#[tauri::command]
+async fn yt_account(refresh: bool, state: tauri::State<'_, AppState>) -> Result<YtAccount, String> {
+    let Some(cookies) = state.yt_cookies() else {
+        return Ok(YtAccount {
+            browser: None,
+            signed_in: false,
+            message: None,
+            fresh: true,
+        });
+    };
+    let result = read_yt_list(&state, ytlist::Source::Liked, 0, refresh).await;
+    // Signing out empties the cache; without a network the account is still there.
+    let signed_in = result.is_ok() || state.yt_lists.has(&ytlist::Source::Liked);
+    Ok(YtAccount {
+        browser: Some(browsers::label_of(
+            &cookies,
+            &home_dir(),
+            std::path::Path::new("/Applications"),
+        )),
+        signed_in,
+        fresh: result.as_ref().map_or(true, |l| l.fresh),
+        // "Not signed in" is what the UI says anyway; only other errors are shown.
+        message: result
+            .err()
+            .filter(|m| !signed_in && m != ytlist::NOT_SIGNED_IN),
+    })
+}
+
+/// Older versions installed the single-file yt-dlp, which unpacks itself for
+/// about 7.5 s on every call: the fast build replaces it in the background.
+fn spawn_ytdlp_upgrade(app: AppHandle) -> std::io::Result<()> {
+    if !youtube::Tools::find(&app.state::<AppState>().bin_dir).slow {
+        return Ok(());
+    }
+    std::thread::Builder::new()
+        .name("ytdlp-upgrade".into())
+        .spawn(move || {
+            let state = app.state::<AppState>();
+            if state.downloading.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            if let Err(e) = youtube::install(&state.bin_dir, |_| {}) {
+                // The old copy still works; the next start tries again.
+                log::warn!("yt-dlp upgrade: {e}");
+            }
+            state.downloading.store(false, Ordering::SeqCst);
+        })
+        .map(|_| ())
 }
 
 #[tauri::command]
@@ -1876,7 +2069,9 @@ pub fn run() {
                 music: Mutex::new(music),
                 music_dirty: AtomicBool::new(false),
                 sleep_chapter: AtomicBool::new(false),
+                yt_lists: Arc::new(ytcache::ListCache::load(&data_dir)),
             });
+            youtube::Resolver::global().remember_in(data_dir.join("yt-links.json"), unix_now());
             let state = app.state::<AppState>();
             state.apply_gains();
             state.apply_playback_prefs(&state.prefs());
@@ -1896,6 +2091,7 @@ pub fn run() {
             state.migrate_folders();
             spawn_music_watcher(app.handle().clone())?;
             spawn_spectrum(app.handle().clone(), analyzer)?;
+            spawn_ytdlp_upgrade(app.handle().clone())?;
             open_window(app.handle());
             Ok(())
         })
@@ -1921,6 +2117,11 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            yt_browsers,
+            yt_collection,
+            yt_prefetch,
+            play_youtube,
+            yt_account,
             moods,
             stations,
             search,

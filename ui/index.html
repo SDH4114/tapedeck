@@ -133,7 +133,7 @@
           <button data-seg="podcast" data-i18n="seg_podcasts"></button>
           <button data-seg="book" data-i18n="seg_books"></button>
           <button data-seg="music" data-i18n="seg_music"></button>
-          <button data-seg="download" data-i18n="seg_downloads"></button>
+          <button data-seg="download" data-i18n="seg_youtube"></button>
         </div>
 
         <details class="now-extra" id="now-extra" hidden>
@@ -182,6 +182,34 @@
         </div>
 
         <div class="lib-pane" id="lib-downloads" hidden>
+          <div class="lib-pane" id="yt-account">
+            <div class="yt-row">
+              <input class="search" id="yta-search" type="search" data-i18n-placeholder="yt_search" />
+            </div>
+            <nav class="moods" id="yta-cols"></nav>
+            <div class="hint yt-signin" id="yta-signin" hidden><span id="yta-signin-text"></span><button class="btn small" id="yta-settings" data-i18n="settings"></button></div>
+            <div class="show-head" id="yta-head" hidden>
+              <button class="mini-key" id="yta-back" data-i18n-title="back">
+                <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg>
+              </button>
+              <div class="show-text">
+                <div class="show-title" id="yta-title"></div>
+                <div class="show-author" id="yta-sub"></div>
+              </div>
+              <button class="mini-key" id="yta-refresh" data-i18n-title="yt_refresh">
+                <svg viewBox="0 0 24 24"><path d="M18 8a7 7 0 1 0 1.5 6h-2.2A5 5 0 1 1 16.6 9.4L14 12h7V5z" /></svg>
+              </button>
+            </div>
+            <div class="scroll" id="yta-list"></div>
+          </div>
+
+          <div class="lib-pane" id="yt-dl" hidden>
+          <div class="show-head">
+            <button class="mini-key" id="yt-dl-back" data-i18n-title="back">
+              <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg>
+            </button>
+            <div class="show-text"><div class="show-title" data-i18n="yt_downloads"></div></div>
+          </div>
           <div class="chips dl-target" id="yt-target">
             <span class="dl-label" data-i18n="dl_to"></span>
             <button data-target="podcast" data-i18n="seg_podcasts"></button>
@@ -198,6 +226,7 @@
           <div class="scroll"><ul class="list episodes" id="downloads"></ul></div>
           <div class="empty" id="downloads-empty" data-i18n="no_downloads" hidden></div>
           <div class="hint row"><span id="yt-hint"></span><button class="btn small" id="open-folder" data-i18n="open_folder"></button></div>
+          </div>
         </div>
       </section>
 
@@ -219,6 +248,10 @@
           <h3 data-i18n="set_music"></h3>
           <div class="row"><span data-i18n="set_lofi_folder"></span><span class="path" id="pref-lofi"></span></div>
           <div class="row"><span></span><button class="btn small" id="pref-lofi-open" data-i18n="open_folder"></button></div>
+
+          <h3 data-i18n="set_youtube"></h3>
+          <label class="row"><span data-i18n="yt_browser"></span><select class="select" id="pref-yt-browser"></select></label>
+          <div class="row"><span class="note" id="yt-account-status"></span></div>
 
           <h3 data-i18n="set_downloads"></h3>
           <label class="row"><span data-i18n="set_compact"></span><input type="checkbox" class="toggle" id="pref-compact" /></label>

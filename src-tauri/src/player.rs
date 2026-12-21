@@ -409,7 +409,8 @@ fn start_episode(
         s.ended = false;
     });
     // Seeks restart the session with the same episode: its chapters are known.
-    if !same && episode.kind != ShowKind::Music {
+    // YouTube audio has no chapter marks.
+    if !same && !matches!(episode.kind, ShowKind::Music | ShowKind::Youtube) {
         let (ep, sh) = (episode.clone(), shared.clone());
         let _ = thread::Builder::new()
             .name("chapters".into())
@@ -556,7 +557,11 @@ impl<T: Read + Seek + Send + Sync> ReadSeek for T {}
 
 /// A local path or an http(s) address, with its size for seeking.
 fn open_media(url: &str) -> anyhow::Result<(Box<dyn ReadSeek>, u64)> {
-    if url.starts_with("http://") || url.starts_with("https://") {
+    if let Some(video_id) = url.strip_prefix("yt:") {
+        let f = HttpFile::open_in_pieces(&crate::youtube::Resolver::global().url(video_id)?)?;
+        let len = f.byte_len();
+        Ok((Box::new(f), len))
+    } else if url.starts_with("http://") || url.starts_with("https://") {
         let f = HttpFile::open(url)?;
         let len = f.byte_len();
         Ok((Box::new(f), len))
@@ -570,6 +575,10 @@ fn open_media(url: &str) -> anyhow::Result<(Box<dyn ReadSeek>, u64)> {
 
 /// Container hint from the file name, so the probe picks the right format first.
 fn file_hint(url: &str) -> &'static str {
+    // YouTube audio is format 140 or another M4A.
+    if url.starts_with("yt:") {
+        return "mp4";
+    }
     let path = url.split(['?', '#']).next().unwrap_or(url).to_lowercase();
     let ext = path.rsplit('.').next().unwrap_or("");
     match ext {
@@ -647,7 +656,21 @@ fn episode_thread(
             return;
         }
         shared.update(|s| s.status = Status::Connecting);
-        thread::sleep(Duration::from_secs(2));
+        // A YouTube address may have expired or been revoked: only then get a
+        // new one, which takes seconds.
+        if let Some(video_id) = episode.url.strip_prefix("yt:") {
+            let resolver = crate::youtube::Resolver::global();
+            if attempts > 1 {
+                resolver.forget(video_id);
+            } else {
+                resolver.forget_if_refused(video_id);
+            }
+        }
+        thread::sleep(if attempts > 1 {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_millis(300)
+        });
         if cancel.load(Ordering::SeqCst) {
             return;
         }
@@ -661,14 +684,35 @@ fn queued_samples(producer: &rtrb::Producer<f32>, capacity: usize) -> f64 {
     (capacity - producer.slots()) as f64
 }
 
-fn play_episode_once(
-    episode: &Episode,
-    start: f64,
-    player: &Player,
-    cancel: &AtomicBool,
-    shared: &Shared,
-) -> anyhow::Result<EpisodeEnd> {
-    let (reader, len) = open_media(&episode.url)?;
+type MediaDecoder = Decoder<Box<dyn ReadSeek>>;
+
+/// A decoder standing at `start`, the spot it really stands at, and the length
+/// when the file's index tells it.
+fn open_decoder(episode: &Episode, start: f64) -> anyhow::Result<(MediaDecoder, f64, Option<f64>)> {
+    let cannot = |e| anyhow::anyhow!("Не удалось декодировать файл: {e}");
+    let (mut reader, len) = open_media(&episode.url)?;
+    if episode.url.starts_with("yt:") {
+        match crate::fragments::open(reader, start)? {
+            Ok(o) => {
+                let mut decoder = Decoder::builder()
+                    .with_data(Box::new(NoSeek::new(o.stream)) as Box<dyn ReadSeek>)
+                    .with_seekable(false)
+                    .with_hint("mp4")
+                    .build()
+                    .map_err(cannot)?;
+                // The fragment begins up to ten seconds early: drop that part.
+                let rate = f64::from(decoder.sample_rate().get());
+                let early = ((start - o.start_secs).max(0.0) * rate) as usize;
+                let samples = early * usize::from(decoder.channels().get());
+                if samples > 0 {
+                    decoder.by_ref().take(samples).for_each(drop);
+                }
+                let at = o.start_secs.max(start);
+                return Ok((decoder, at, Some(o.duration_secs)));
+            }
+            Err(file) => reader = file,
+        }
+    }
     let mut decoder = Decoder::builder()
         .with_data(reader)
         .with_byte_len(len)
@@ -677,14 +721,7 @@ fn play_episode_once(
         .with_coarse_seek(true)
         .with_hint(file_hint(&episode.url))
         .build()
-        .map_err(|e| anyhow::anyhow!("Не удалось декодировать файл: {e}"))?;
-    if cancel.load(Ordering::SeqCst) {
-        return Ok(EpisodeEnd::Cancelled);
-    }
-    if let Some(total) = decoder.total_duration() {
-        let total = total.as_secs_f64();
-        shared.update(|s| s.duration_secs = Some(total));
-    }
+        .map_err(cannot)?;
     let mut base = start;
     if start > 0.5
         && let Err(e) = decoder.try_seek(Duration::from_secs_f64(start))
@@ -692,7 +729,25 @@ fn play_episode_once(
         log::warn!("seek to {start:.0}s failed, playing from the start: {e}");
         base = 0.0;
     }
+    Ok((decoder, base, None))
+}
 
+fn play_episode_once(
+    episode: &Episode,
+    start: f64,
+    player: &Player,
+    cancel: &AtomicBool,
+    shared: &Shared,
+) -> anyhow::Result<EpisodeEnd> {
+    let (mut decoder, base, known_duration) = open_decoder(episode, start)?;
+    if cancel.load(Ordering::SeqCst) {
+        return Ok(EpisodeEnd::Cancelled);
+    }
+    if let Some(total) =
+        known_duration.or_else(|| decoder.total_duration().map(|d| d.as_secs_f64()))
+    {
+        shared.update(|s| s.duration_secs = Some(total));
+    }
     let channels = decoder.channels();
     let rate = decoder.sample_rate();
     let per_sec = rate.get() as f64 * f64::from(channels.get());
@@ -784,7 +839,15 @@ fn play_episode_once(
                 }
                 thread::sleep(Duration::from_millis(5));
             }
-            match decoder.try_seek(Duration::from_secs_f64(pos)) {
+            // A file opened by its index is a stream: open it again at the spot.
+            let moved = if known_duration.is_some() {
+                open_decoder(episode, pos).map(|(d, _, _)| decoder = d)
+            } else {
+                decoder
+                    .try_seek(Duration::from_secs_f64(pos))
+                    .map_err(anyhow::Error::from)
+            };
+            match moved {
                 Ok(()) => {
                     base.set(pos);
                     consumed = 0;
@@ -959,6 +1022,11 @@ impl Source for RingSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yt_hint_is_mp4() {
+        assert_eq!(file_hint("yt:dQw4w9WgXcQ"), "mp4");
+    }
     use std::num::NonZero;
 
     #[test]

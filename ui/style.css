@@ -1713,3 +1713,36 @@ input[type="range"]:disabled {
 .transport .volume {
   flex: 1 0 96px;
 }
+
+/* ---- YouTube account ---- */
+
+.yt-signin {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.yt-signin span {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Live videos: HLS only, not playable here. */
+.list li.off {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.list li.off:hover {
+  background: none;
+}
+
+#yta-list .btn.more {
+  display: block;
+  margin: 8px auto;
+}
+
+.empty.error {
+  color: #b3402a;
+}

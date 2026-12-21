@@ -13,6 +13,7 @@ A small window with an orange body, a cassette whose reels spin while music play
 - Music folders: MP3, AAC/ALAC, FLAC, WAV, AIFF, Ogg Vorbis with their tags; new files show up by themselves. Shuffle, repeat, and the Tapedeck folder (`~/Music/Tapedeck`, with `Music`, `Podcasts` and `Books` inside): tracks dropped into `Music` show up on their own shelf (with "Show in Finder" to share a file), and every file or folder in `Books` becomes a book.
 - Every episode and chapter remembers where you stopped and resumes from there, also after a restart. The display gets a seek bar; previous/next skip back 15 s and forward 30 s (both adjustable).
 - YouTube to audio: paste a link and the audio track is saved as M4A into `Podcasts`, `Music` or `Books` of the Tapedeck folder, as you choose. The app installs its own copy of [yt-dlp](https://github.com/yt-dlp/yt-dlp) in one click (the official build, checked against the release's SHA-256 list) and updates it from Settings; a yt-dlp already on the Mac works too. "Compact files" re-encodes inside the app to mono Ogg Vorbis, about a third of the size; ffmpeg is not needed.
+- Your YouTube account in the library (the YouTube segment, Account): liked videos, liked music, watch later, your playlists (YouTube Music playlists too), subscriptions and YouTube search, streamed at once with the EQ, speed and bookmarks. Sign-in is the YouTube cookies of a browser you are already logged into (Zen or Firefox by default, Chrome, Brave, Edge, Arc, Safari in Settings); nothing is copied or stored, yt-dlp reads them on each call. Videos up to 20 minutes play on like music; longer ones keep their spot like podcasts. Live streams are listed but not playable. The first video takes about 10 s to start (yt-dlp plus a few seconds YouTube makes every new address wait); the next one in a list is prepared ahead.
 - A YouTube download can go to podcasts (the downloads list, with resume and speed), music (moved into the Tapedeck folder, kept in stereo) or books; earlier downloads can be moved the same way.
 - Updates: the app checks GitHub releases, shows what's new on a cassette-label plate and installs the new version in one click (the archive is checked against its SHA-256), then restarts.
 - The menu bar can show the playing song next to the icon (a setting).
@@ -30,7 +31,7 @@ A small window with an orange body, a cassette whose reels spin while music play
 
 ## Status
 
-Version 1.1.0. The project is still in development, but the current build is stable for everyday use.
+Version 1.2.0. The project is still in development, but the current build is stable for everyday use.
 
 ## Download
 
@@ -95,6 +96,8 @@ cargo run --example download -- install /tmp/yt/bin
 cargo run --release --example download -- "https://www.youtube.com/watch?v=..." /tmp/yt compact /tmp/yt/bin
 cargo run --example probe -- https://somafm.com/groovesalad.pls
 cargo run --example update -- check
+cargo run --example youtube -- list liked        # also music, later, playlists, subs, search:<q>, ch:<id>, pl:<id>
+cargo run --example youtube -- play <video id> 20
 ```
 
 Local files: chapter marks, tags, a folder scan, a local book, and playback speed:
@@ -128,7 +131,9 @@ src-tauri/          Rust app (Tauri)
   src/local.rs      music folders, tags, local audiobooks
   src/remote.rs     seekable remote file over HTTP Range requests
   src/shelf.rs      podcasts and audiobooks: search, feeds, library and positions
-  src/youtube.rs    YouTube audio through the app's own yt-dlp, compact Ogg Vorbis encoding
+  src/youtube.rs    the app's own yt-dlp, YouTube audio downloads, compact Ogg Vorbis, stream address resolver
+  src/ytlist.rs     YouTube account lists and search through yt-dlp
+  src/browsers.rs   which browser's cookies yt-dlp reads
   src/eq.rs         10-band equalizer and presets
   src/analyzer.rs   audio taps and FFT spectrum
   src/ambient.rs    procedural ambient sounds, mix, chime
@@ -144,6 +149,7 @@ src-tauri/          Rust app (Tauri)
   examples/ambient.rs listen to ambient sounds, loudness and CPU stats
   examples/episode.rs live episode playback check
   examples/download.rs live YouTube audio download check, installs yt-dlp
+  examples/youtube.rs  live YouTube account lists, search and streaming check
   examples/probe.rs    checks own station links
   examples/update.rs   checks GitHub releases, test-installs one
   examples/local.rs local files: chapters, tags, scan, books, speed

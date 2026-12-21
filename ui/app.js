@@ -137,9 +137,14 @@ function currentChapter() {
   return i;
 }
 
+/// Mirrors `Episode::plays_as_track`: music, and YouTube videos up to 20 minutes.
+function isTrack(ep) {
+  return !!ep && (ep.kind === "music" || (ep.kind === "youtube" && !(ep.duration_secs > 1200)));
+}
+
 function renderNow() {
   const ep = player.episode;
-  const music = !!ep && ep.kind === "music";
+  const music = isTrack(ep);
   const spoken = !!ep && !music;
   const st = ep ? null : player.station || lastStation;
   const active = player.status === "playing" || player.status === "connecting";
@@ -267,7 +272,7 @@ function markItem(label, secs, onClick, onDelete) {
 
 function renderNowExtra() {
   const box = $("now-extra");
-  const ep = player.episode && player.episode.kind !== "music" ? player.episode : null;
+  const ep = player.episode && !isTrack(player.episode) ? player.episode : null;
   if (!ep) {
     box.hidden = true;
     extra.episode = null;
@@ -528,8 +533,10 @@ function isSubscribed(show) {
 async function refreshLibrary() {
   lib.data = await invoke("library");
   if (lib.seg === "music") renderMusic();
-  else if (lib.seg === "download") renderDownloads();
-  else if (!lib.show) renderBrowse();
+  else if (lib.seg === "download") {
+    renderDownloads();
+    if (yta.pane === "account" && !yta.stack.length) renderYtList();
+  } else if (!lib.show) renderBrowse();
   renderNow();
 }
 
@@ -542,7 +549,29 @@ function episodeMeta(ep) {
   return parts.join(" · ");
 }
 
-function episodeItem(ep, queue, { withArt = false, withShow = false, onDelete = null, onMove = null } = {}) {
+/// A row under a list item with the places something can go; a second press closes it.
+function toggleTargetRow(li, targets, onPick) {
+  const open = li.nextElementSibling?.classList.contains("move-row");
+  document.querySelectorAll(".move-row").forEach((r) => r.remove());
+  if (open) return;
+  const row = el("li", { className: "move-row" });
+  for (const [target, key] of targets) {
+    const b = el("button", { className: "btn small", textContent: t(key) });
+    b.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      onPick(target);
+    });
+    row.append(b);
+  }
+  row.addEventListener("click", (ev) => ev.stopPropagation());
+  li.after(row);
+}
+
+function episodeItem(
+  ep,
+  queue,
+  { withArt = false, withShow = false, onDelete = null, onMove = null, onDownload = null, onPlay = null, disabled = false } = {},
+) {
   const pct = ep.done ? 100 : ep.duration_secs ? Math.min(100, (ep.position_secs / ep.duration_secs) * 100) : 0;
   const main = el(
     "div",
@@ -558,23 +587,22 @@ function episodeItem(ep, queue, { withArt = false, withShow = false, onDelete = 
     move.append(svgIcon("M4 7h6l2 2h8v9H4zM12 13h6M15 10l3 3-3 3"));
     move.addEventListener("click", (e) => {
       e.stopPropagation();
-      // A row under the item with the places it can go.
-      const open = li.nextElementSibling?.classList.contains("move-row");
-      document.querySelectorAll(".move-row").forEach((r) => r.remove());
-      if (open) return;
-      const row = el("li", { className: "move-row" });
-      for (const [target, key] of [["music", "move_music"], ["book", "move_book"]]) {
-        const b = el("button", { className: "btn small", textContent: t(key) });
-        b.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          onMove(ep, target);
-        });
-        row.append(b);
-      }
-      row.addEventListener("click", (ev) => ev.stopPropagation());
-      li.after(row);
+      toggleTargetRow(li, [["music", "move_music"], ["book", "move_book"]], (target) => onMove(ep, target));
     });
     li.append(move);
+  }
+  if (onDownload) {
+    const dl = el("button", { className: "mini-key", title: t("yt_download") });
+    dl.append(svgIcon("M12 4v10M7 10l5 5 5-5M5 19h14"));
+    dl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleTargetRow(
+        li,
+        [["podcast", "seg_podcasts"], ["music", "seg_music"], ["book", "seg_books"]],
+        (target) => onDownload(ep, target),
+      );
+    });
+    li.append(dl);
   }
   if (onDelete) {
     const del = el("button", { className: "mini-key danger", title: t("delete") });
@@ -598,7 +626,11 @@ function episodeItem(ep, queue, { withArt = false, withShow = false, onDelete = 
     });
     li.append(del);
   }
-  li.addEventListener("click", () => invoke("play_episode", { episode: ep, queue }));
+  if (disabled) {
+    li.classList.add("off");
+    return li;
+  }
+  li.addEventListener("click", () => (onPlay ? onPlay(ep) : invoke("play_episode", { episode: ep, queue })));
   return li;
 }
 
@@ -878,6 +910,8 @@ function closeShow() {
 // ---- downloads ----
 
 let tools = null;
+/// Starts a YouTube download into the chosen place; set up by `setupDownloads`.
+let startDownload = null;
 
 function renderDownloads() {
   const items = lib.data.downloads;
@@ -984,6 +1018,14 @@ function setupDownloads() {
     status.textContent = t(key, { n });
     if (stage === "install") $("tool-ytdlp").textContent = t("ytdlp_installing", { n });
   });
+  startDownload = (link, target) => {
+    url.value = link;
+    dlTarget = target;
+    localStorage.setItem("dl-target", dlTarget);
+    renderTarget();
+    showYtPane("downloads");
+    start();
+  };
   const start = async () => {
     const link = url.value.trim();
     if (!link || go.disabled) return;
@@ -1017,6 +1059,294 @@ function setupDownloads() {
   $("yt-install").addEventListener("click", installYtdlp);
 }
 
+// ---- YouTube account ----
+
+const YT_COLLECTIONS = [
+  ["liked", "yt_liked"],
+  ["liked_music", "yt_liked_music"],
+  ["watch_later", "yt_watch_later"],
+  ["playlists", "yt_playlists"],
+  ["subscriptions", "yt_subscriptions"],
+];
+/// Rows on screen whose sound is prepared before any click.
+const YT_READY_ROWS = 6;
+/// A pointer resting this long on a row prepares that video.
+const YT_HOVER_MS = 120;
+
+const yta = {
+  pane: localStorage.getItem("yt-pane") === "downloads" ? "downloads" : "account",
+  /// Opened lists, the last one on screen: { source, title, sub, items, more, error, loading }.
+  stack: [],
+  account: null,
+  preloaded: false,
+  req: 0,
+};
+
+function showYtPane(pane) {
+  yta.pane = pane;
+  localStorage.setItem("yt-pane", pane);
+  $("yt-account").hidden = pane !== "account";
+  $("yt-dl").hidden = pane !== "downloads";
+  if (pane === "account") {
+    renderYtList();
+    if (!yta.account) checkYtAccount();
+  } else renderDownloads();
+}
+
+/// The account known from last time is shown at once and checked behind it.
+async function checkYtAccount(onChange) {
+  const ask = async (refresh) => {
+    yta.account = await invoke("yt_account", { refresh }).catch((e) => ({
+      browser: null,
+      signed_in: false,
+      message: String(e),
+      fresh: true,
+    }));
+    renderYtSignin();
+    onChange?.(yta.account);
+  };
+  await ask(false);
+  if (!yta.account.fresh) await ask(true);
+  if (yta.account.signed_in) preloadYtLists();
+}
+
+/// Reads the account's lists one by one, so their keys open at once.
+async function preloadYtLists() {
+  if (yta.preloaded) return;
+  yta.preloaded = true;
+  const top = [];
+  for (const [kind] of YT_COLLECTIONS) {
+    const args = { source: { kind }, page: 0 };
+    let got = await invoke("yt_collection", { ...args, refresh: false }).catch(() => null);
+    if (got && !got.fresh) got = await invoke("yt_collection", { ...args, refresh: true }).catch(() => got);
+    if (got) top.push(...playable(got.items).slice(0, 2));
+  }
+  // The first click after opening a list; an open list prepares its own rows.
+  if (!yta.stack.length) prefetchYt(top);
+}
+
+/// Prepares the videos on screen, from the top row down.
+function prefetchVisible() {
+  const top = yta.stack.at(-1);
+  if (!top || yta.pane !== "account") return;
+  const box = $("yta-list").getBoundingClientRect();
+  if (!box.height) return;
+  const seen = new Set();
+  for (const li of $("yta-list").querySelectorAll("li[data-ep]")) {
+    const r = li.getBoundingClientRect();
+    if (r.top >= box.bottom) break;
+    if (r.bottom > box.top) seen.add(li.dataset.ep);
+  }
+  prefetchYt(playable(top.items).filter((e) => seen.has(e.id)).slice(0, YT_READY_ROWS));
+}
+
+function prefetchYt(episodes) {
+  const ids = episodes.map((e) => e.url.slice(3));
+  if (ids.length) invoke("yt_prefetch", { ids });
+}
+
+function ytAccountText(a) {
+  if (!a) return "…";
+  if (a.signed_in) return t("yt_signed_in", { b: a.browser });
+  if (!a.browser) return t("yt_no_browser");
+  return [t("yt_signin_hint", { b: a.browser }), a.message].filter(Boolean).join(" · ");
+}
+
+function renderYtSignin() {
+  const a = yta.account;
+  $("yta-signin").hidden = !a || a.signed_in;
+  $("yta-signin-text").textContent = ytAccountText(a);
+}
+
+function folderRow(title, sub, onOpen) {
+  const li = el(
+    "li",
+    { className: "yt-folder" },
+    art(""),
+    el(
+      "div",
+      { className: "ep-main" },
+      el("span", { className: "name", textContent: title, title }),
+      sub ? el("span", { className: "meta", textContent: sub }) : null,
+    ),
+  );
+  li.addEventListener("click", onOpen);
+  return li;
+}
+
+function openYtSource(source, title, sub = "", { fresh = false } = {}) {
+  const entry = { source, title, sub, items: [], page: 0, more: false, error: null, loading: true };
+  if (fresh) yta.stack = [entry];
+  else yta.stack.push(entry);
+  renderYtList();
+  loadYtPage(entry, false);
+}
+
+async function loadYtPage(entry, refresh) {
+  if (refresh) {
+    entry.items = [];
+    entry.page = 0;
+  }
+  const page = entry.page;
+  entry.loading = true;
+  entry.error = null;
+  renderYtList();
+  const req = ++yta.req;
+  try {
+    const got = await invoke("yt_collection", { source: entry.source, page, refresh });
+    entry.items = entry.items.concat(got.items);
+    entry.page = page + 1;
+    entry.more = got.more;
+    if (page === 0) {
+      if (!got.fresh) updateYtList(entry);
+    }
+  } catch (e) {
+    entry.error = String(e);
+    entry.more = false;
+  }
+  entry.loading = false;
+  if (req === yta.req || yta.stack.at(-1) === entry) renderYtList();
+  if (page === 0) prefetchVisible();
+}
+
+/// A list shown from an earlier read: reads it again and shows what changed.
+async function updateYtList(entry) {
+  const got = await invoke("yt_collection", { source: entry.source, page: 0, refresh: true }).catch(() => null);
+  // "More" or refresh was pressed meanwhile: the list on screen stays.
+  if (!got || entry.page !== 1 || entry.loading) return;
+  if (JSON.stringify(got.items) === JSON.stringify(entry.items)) return;
+  entry.items = got.items;
+  entry.more = got.more;
+  if (yta.stack.at(-1) === entry) {
+    renderYtList();
+    prefetchVisible();
+  }
+}
+
+function playable(items) {
+  return items.filter((i) => i.type === "video" && !i.live).map((i) => i.episode);
+}
+
+function ytVideoRow(item, queue) {
+  const row = episodeItem(item.episode, queue, {
+    withArt: true,
+    withShow: true,
+    disabled: item.live,
+    onPlay: (ep) => invoke("play_youtube", { episode: ep, queue }),
+    onDownload: (ep, target) => startDownload?.(`https://www.youtube.com/watch?v=${ep.url.slice(3)}`, target),
+  });
+  if (!item.live) {
+    let resting = null;
+    row.addEventListener("pointerenter", () => {
+      resting = setTimeout(() => prefetchYt([item.episode]), YT_HOVER_MS);
+    });
+    row.addEventListener("pointerleave", () => clearTimeout(resting));
+  }
+  return row;
+}
+
+function renderYtList() {
+  const list = $("yta-list");
+  const top = yta.stack.at(-1);
+  $("yta-head").hidden = !top;
+  $("yta-cols").hidden = !!top;
+  if (!top) {
+    // Long videos started earlier; the collections are the keys above.
+    const started = lib.data.continue.filter((e) => e.kind === "youtube");
+    list.replaceChildren(
+      started.length ? section(t("continue"), started.map((e) => episodeItem(e, [e], { withArt: true, withShow: true })), "") : "",
+    );
+    renderNow();
+    return;
+  }
+  $("yta-title").textContent = top.title;
+  $("yta-sub").textContent = top.sub;
+  const queue = playable(top.items);
+  const ul = el(
+    "ul",
+    { className: "list episodes" },
+    ...top.items.map((item) =>
+      item.type === "video" ? ytVideoRow(item, queue) : folderRow(item.title, item.subtitle, () => openYtSource(item.source, item.title, item.subtitle)),
+    ),
+  );
+  const parts = [ul];
+  if (top.loading) parts.push(el("div", { className: "empty", textContent: t("loading") }));
+  else if (top.error) parts.push(el("div", { className: "empty error", textContent: top.error }));
+  else if (!top.items.length) parts.push(el("div", { className: "empty", textContent: t("nothing_found") }));
+  else if (top.more) {
+    const more = el("button", { className: "btn small more", textContent: t("yt_more") });
+    more.addEventListener("click", () => loadYtPage(top, false));
+    parts.push(more);
+  }
+  list.replaceChildren(...parts);
+  renderNow();
+}
+
+function setupYoutube() {
+  for (const [kind, key] of YT_COLLECTIONS) {
+    const b = el("button", { textContent: t(key), title: t(key) });
+    b.addEventListener("click", () => openYtSource({ kind }, t(key)));
+    $("yta-cols").append(b);
+  }
+  // The sixth key: saved videos. Back returns to the list a download came from.
+  const saved = el("button", { textContent: t("yt_downloads"), title: t("yt_downloads") });
+  saved.addEventListener("click", () => showYtPane("downloads"));
+  $("yta-cols").append(saved);
+  $("yt-dl-back").addEventListener("click", () => showYtPane("account"));
+  $("yta-search").addEventListener("keydown", (e) => {
+    const q = e.target.value.trim();
+    if (e.key !== "Enter" || !q) return;
+    openYtSource({ kind: "search", id: q }, `“${q}”`, t("yt_search"), { fresh: true });
+  });
+  $("yta-back").addEventListener("click", () => {
+    yta.stack.pop();
+    ++yta.req;
+    renderYtList();
+  });
+  let settled = null;
+  $("yta-list").addEventListener("scroll", () => {
+    clearTimeout(settled);
+    settled = setTimeout(prefetchVisible, 250);
+  });
+  $("yta-refresh").addEventListener("click", () => {
+    const top = yta.stack.at(-1);
+    if (top && !top.loading) loadYtPage(top, true);
+  });
+  $("yta-settings").addEventListener("click", () => showView("settings"));
+}
+
+async function setupYtBrowserPicker() {
+  const select = $("pref-yt-browser");
+  const found = await invoke("yt_browsers").catch(() => []);
+  const options = [
+    ["auto", t("yt_browser_auto")],
+    ...found.map((b) => [b.id, b.label]),
+    ["none", t("yt_browser_none")],
+  ];
+  if (!options.some(([id]) => id === prefs.yt_browser)) options.push([prefs.yt_browser, prefs.yt_browser]);
+  select.replaceChildren(...options.map(([value, textContent]) => el("option", { value, textContent })));
+  select.value = prefs.yt_browser;
+  select.addEventListener("change", async () => {
+    prefs.yt_browser = select.value;
+    await sendPrefs();
+    yta.account = null;
+    yta.preloaded = false;
+    yta.stack = [];
+    refreshYtAccountStatus();
+  });
+}
+
+async function refreshYtAccountStatus() {
+  const status = $("yt-account-status");
+  status.textContent = "…";
+  await checkYtAccount((a) => {
+    const safari = prefs.yt_browser === "safari" && !a.signed_in;
+    status.textContent = safari ? `${ytAccountText(a)} · ${t("yt_safari_fda")}` : ytAccountText(a);
+    status.classList.toggle("missing", !a.signed_in);
+  });
+  if (lib.seg === "download" && yta.pane === "account") renderYtList();
+}
+
 function showSeg(seg) {
   lib.seg = seg;
   localStorage.setItem("lib-seg", seg);
@@ -1032,6 +1362,7 @@ function showSeg(seg) {
   if (downloads) {
     $("lib-browse").hidden = $("lib-show").hidden = true;
     refreshTools();
+    showYtPane(yta.pane);
   } else if (lib.show && lib.show.kind === seg) {
     $("lib-browse").hidden = true;
     $("lib-show").hidden = false;
@@ -1057,6 +1388,7 @@ function setupLibrary() {
     renderNow();
   });
   setupDownloads();
+  setupYoutube();
   setupMusic();
 }
 
@@ -1376,6 +1708,7 @@ function setupSettings(info) {
   });
   $("pref-lofi-open").addEventListener("click", () => invoke("open_my_lofi"));
   $("ytdlp-btn").addEventListener("click", onYtdlpButton);
+  setupYtBrowserPicker();
   setupUpdates(info);
   setupReset();
   $("about").textContent = t("about_text", { v: info.version });
@@ -1413,6 +1746,12 @@ async function refreshSettingsTools() {
   if (s.tools.own && info.newer) {
     btn.textContent = t("ytdlp_update_to", { v: info.latest });
     btn.dataset.action = "update";
+    btn.hidden = false;
+  } else if (s.tools.slow) {
+    // The old single-file copy takes seconds to start on every call.
+    tool.title = t("ytdlp_slow");
+    btn.textContent = t("ytdlp_reinstall");
+    btn.dataset.action = "install";
     btn.hidden = false;
   }
 }
@@ -1651,7 +1990,10 @@ function showView(name) {
   document.body.classList.toggle("settings-open", name === "settings");
   for (const v of VIEWS) $(`view-${v}`).hidden = v !== name;
   if (name === "library") refreshLibrary();
-  if (name === "settings") refreshSettingsTools();
+  if (name === "settings") {
+    refreshSettingsTools();
+    refreshYtAccountStatus();
+  }
 }
 
 // ---- sounds: one listener for every control ----
@@ -1753,7 +2095,7 @@ async function init() {
   ui.next.addEventListener("click", () => step(1));
   ui.volume.addEventListener("input", () => invoke("set_volume", { volume: ui.volume.value / 100 }));
   ui.fav.addEventListener("click", async () => {
-    if (player.episode?.kind === "music") {
+    if (isTrack(player.episode)) {
       prefs.shuffle = !prefs.shuffle;
       sendPrefs();
       return;

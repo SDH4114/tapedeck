@@ -64,6 +64,9 @@ pub struct Prefs {
     pub my_lofi_dir: Option<String>,
     /// The playing song next to the menu bar icon, as on the LCD.
     pub tray_track: bool,
+    /// Whose YouTube cookies yt-dlp reads: "auto" (Zen, else Firefox), "none",
+    /// or a `--cookies-from-browser` value from `browsers::available`.
+    pub yt_browser: String,
 }
 
 impl Default for Prefs {
@@ -82,6 +85,7 @@ impl Default for Prefs {
             repeat: true,
             my_lofi_dir: None,
             tray_track: false,
+            yt_browser: "auto".into(),
         }
     }
 }
@@ -209,7 +213,7 @@ fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
         .unwrap_or_default()
 }
 
-fn save_json<T: Serialize>(path: &Path, value: &T, pretty: bool) -> anyhow::Result<()> {
+pub(crate) fn save_json<T: Serialize>(path: &Path, value: &T, pretty: bool) -> anyhow::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -273,6 +277,13 @@ mod tests {
             country: String::new(),
             tags: String::new(),
         }
+    }
+
+    #[test]
+    fn prefs_without_yt_browser_load() {
+        let old: Prefs = serde_json::from_str(r#"{"speed": 1.5, "shuffle": true}"#).unwrap();
+        assert_eq!(old.yt_browser, "auto");
+        assert!(old.shuffle);
     }
 
     fn temp_dir(name: &str) -> PathBuf {

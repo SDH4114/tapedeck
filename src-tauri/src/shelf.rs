@@ -27,6 +27,8 @@ pub enum ShowKind {
     Download,
     /// A track from a music folder: no saved spot, the queue moves on.
     Music,
+    /// A YouTube video streamed from the account or search (url `yt:<id>`).
+    Youtube,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -59,6 +61,26 @@ pub struct Episode {
     pub position_secs: f64,
     #[serde(default)]
     pub done: bool,
+}
+
+/// YouTube videos longer than this keep their spot like podcasts; shorter
+/// ones are songs and clips and play on like music.
+pub const LONG_VIDEO_SECS: f64 = 1200.0;
+
+impl Episode {
+    /// Whether the spot and "played" are saved (podcasts, books, downloads, long videos).
+    pub fn keeps_spot(&self) -> bool {
+        match self.kind {
+            ShowKind::Music => false,
+            ShowKind::Youtube => self.duration_secs.is_some_and(|d| d > LONG_VIDEO_SECS),
+            _ => true,
+        }
+    }
+
+    /// Plays as a track of a queue: prev/next change track, the queue moves on.
+    pub fn plays_as_track(&self) -> bool {
+        matches!(self.kind, ShowKind::Music | ShowKind::Youtube) && !self.keeps_spot()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -423,7 +445,7 @@ pub fn episodes(show: &Show) -> anyhow::Result<Vec<Episode>> {
                 .read_to_string()?;
             Ok(parse_archive_files(&body, show)?)
         }
-        ShowKind::Download | ShowKind::Music => Ok(Vec::new()),
+        ShowKind::Download | ShowKind::Music | ShowKind::Youtube => Ok(Vec::new()),
     }
 }
 
@@ -917,6 +939,44 @@ mod tests {
             position_secs: 0.0,
             done: false,
         }
+    }
+
+    fn kind_ep(kind: ShowKind, dur: Option<f64>) -> Episode {
+        Episode {
+            kind,
+            ..ep("x", dur)
+        }
+    }
+
+    #[test]
+    fn short_youtube_is_a_track() {
+        let e = kind_ep(ShowKind::Youtube, Some(900.0));
+        assert!(!e.keeps_spot());
+        assert!(e.plays_as_track());
+    }
+
+    #[test]
+    fn long_youtube_keeps_spot() {
+        let e = kind_ep(ShowKind::Youtube, Some(1500.0));
+        assert!(e.keeps_spot());
+        assert!(!e.plays_as_track());
+        // The line itself: exactly 20 minutes is still a track.
+        assert!(!kind_ep(ShowKind::Youtube, Some(1200.0)).keeps_spot());
+    }
+
+    #[test]
+    fn unknown_duration_youtube_is_a_track() {
+        assert!(kind_ep(ShowKind::Youtube, None).plays_as_track());
+    }
+
+    #[test]
+    fn music_never_keeps_spot() {
+        let e = kind_ep(ShowKind::Music, Some(5000.0));
+        assert!(!e.keeps_spot());
+        assert!(e.plays_as_track());
+        let p = kind_ep(ShowKind::Podcast, Some(60.0));
+        assert!(p.keeps_spot());
+        assert!(!p.plays_as_track());
     }
 
     #[test]
