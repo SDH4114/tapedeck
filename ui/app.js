@@ -570,7 +570,7 @@ function toggleTargetRow(li, targets, onPick) {
 function episodeItem(
   ep,
   queue,
-  { withArt = false, withShow = false, onDelete = null, onMove = null, onDownload = null, onPlay = null, disabled = false } = {},
+  { withArt = false, withShow = false, onDelete = null, onMove = null, onDownload = null, onMix = null, onPlay = null, disabled = false } = {},
 ) {
   const pct = ep.done ? 100 : ep.duration_secs ? Math.min(100, (ep.position_secs / ep.duration_secs) * 100) : 0;
   const main = el(
@@ -590,6 +590,15 @@ function episodeItem(
       toggleTargetRow(li, [["music", "move_music"], ["book", "move_book"]], (target) => onMove(ep, target));
     });
     li.append(move);
+  }
+  if (onMix) {
+    const mix = el("button", { className: "mini-key", title: t("yt_mix") });
+    mix.append(svgIcon("M4 7h9M4 12h9M4 17h5M17 17V6l4 2M17 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0"));
+    mix.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onMix(ep);
+    });
+    li.append(mix);
   }
   if (onDownload) {
     const dl = el("button", { className: "mini-key", title: t("yt_download") });
@@ -1062,6 +1071,7 @@ function setupDownloads() {
 // ---- YouTube account ----
 
 const YT_COLLECTIONS = [
+  ["mixes", "yt_mixes"],
   ["liked", "yt_liked"],
   ["liked_music", "yt_liked_music"],
   ["watch_later", "yt_watch_later"],
@@ -1158,11 +1168,11 @@ function renderYtSignin() {
   $("yta-signin-text").textContent = ytAccountText(a);
 }
 
-function folderRow(title, sub, onOpen) {
+function folderRow(title, sub, artwork, onOpen) {
   const li = el(
     "li",
     { className: "yt-folder" },
-    art(""),
+    art(artwork || ""),
     el(
       "div",
       { className: "ep-main" },
@@ -1233,6 +1243,10 @@ function ytVideoRow(item, queue) {
     withShow: true,
     disabled: item.live,
     onPlay: (ep) => invoke("play_youtube", { episode: ep, queue }),
+    // YouTube's endless list of songs like this one.
+    onMix: !item.live && isTrack(item.episode)
+      ? (ep) => openYtSource({ kind: "playlist", id: `RD${ep.url.slice(3)}` }, ep.title, t("yt_mix"))
+      : null,
     onDownload: (ep, target) => startDownload?.(`https://www.youtube.com/watch?v=${ep.url.slice(3)}`, target),
   });
   if (!item.live) {
@@ -1266,7 +1280,7 @@ function renderYtList() {
     "ul",
     { className: "list episodes" },
     ...top.items.map((item) =>
-      item.type === "video" ? ytVideoRow(item, queue) : folderRow(item.title, item.subtitle, () => openYtSource(item.source, item.title, item.subtitle)),
+      item.type === "video" ? ytVideoRow(item, queue) : folderRow(item.title, item.subtitle, item.artwork, () => openYtSource(item.source, item.title, item.subtitle)),
     ),
   );
   const parts = [ul];
@@ -1288,7 +1302,7 @@ function setupYoutube() {
     b.addEventListener("click", () => openYtSource({ kind }, t(key)));
     $("yta-cols").append(b);
   }
-  // The sixth key: saved videos. Back returns to the list a download came from.
+  // The last key: saved videos. Back returns to the list a download came from.
   const saved = el("button", { textContent: t("yt_downloads"), title: t("yt_downloads") });
   saved.addEventListener("click", () => showYtPane("downloads"));
   $("yta-cols").append(saved);

@@ -5,7 +5,7 @@
 //! to an audio address only when it starts (those addresses expire).
 
 use crate::shelf::{Episode, ShowKind};
-use crate::youtube::Tools;
+use crate::youtube::{Tools, is_video_id};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -13,6 +13,9 @@ pub const PAGE: u32 = 100;
 /// Search pages are shorter: YouTube sends about 20 results a request, so 100
 /// take five requests in a row (over 4 s against 1.6 s).
 pub const SEARCH_PAGE: u32 = 25;
+/// Mixes sit thinly among the videos of the home page (2 in the first 100,
+/// a dozen in 300), which is read in about 8 s.
+const HOME_DEPTH: u32 = 300;
 pub const NOT_SIGNED_IN: &str = "Не вошёл в YouTube в браузере";
 const TEMPLATE: &str = "%(.{id,title,duration,channel,channel_id,uploader,playlist_channel,live_status,availability,url,ie_key})j";
 
@@ -23,10 +26,22 @@ pub enum Source {
     LikedMusic,
     WatchLater,
     Playlists,
+    /// The mixes YouTube offers on the home page.
+    Mixes,
     Subscriptions,
+    /// A playlist, or a mix (`RD…`).
     Playlist(String),
     Channel(String),
     Search(String),
+}
+
+/// The video a mix was made from: `RD<video>`, `RDMM<video>` (My Mix),
+/// `RDAMVM<video>`, `RDGMEM…VM<video>`. Other `RD…` lists are plain playlists.
+fn mix_seed(list_id: &str) -> Option<&str> {
+    let rest = list_id.strip_prefix("RD")?;
+    let (head, seed) = rest.split_at_checked(rest.len().checked_sub(11)?)?;
+    let known = head.is_empty() || head == "MM" || head.ends_with("VM");
+    (known && is_video_id(seed)).then_some(seed)
 }
 
 impl Source {
@@ -39,7 +54,12 @@ impl Source {
             Source::WatchLater => playlist("WL"),
             Source::Playlists => "https://www.youtube.com/feed/playlists".into(),
             Source::Subscriptions => "https://www.youtube.com/feed/channels".into(),
-            Source::Playlist(id) => playlist(id),
+            Source::Mixes => "https://www.youtube.com/".into(),
+            // A mix has no page of its own ("unviewable"), only the panel beside its video.
+            Source::Playlist(id) => match mix_seed(id) {
+                Some(v) => format!("https://www.youtube.com/watch?v={v}&list={id}"),
+                None => playlist(id),
+            },
             Source::Channel(id) => format!("https://www.youtube.com/channel/{id}/videos"),
             Source::Search(q) => format!("ytsearch{}:{}", (page + 1) * SEARCH_PAGE, q.trim()),
         }
@@ -48,6 +68,7 @@ impl Source {
     pub fn page_size(&self) -> u32 {
         match self {
             Source::Search(_) => SEARCH_PAGE,
+            Source::Mixes => HOME_DEPTH,
             _ => PAGE,
         }
     }
@@ -58,6 +79,11 @@ impl Source {
         !matches!(self, Source::Search(_) | Source::Channel(_))
     }
 
+    /// YouTube makes a mix anew on every read.
+    pub fn is_mix(&self) -> bool {
+        matches!(self, Source::Playlist(id) if mix_seed(id).is_some())
+    }
+
     /// Part of the show id of its videos: `yt:<key>`.
     pub fn key(&self) -> String {
         match self {
@@ -65,6 +91,7 @@ impl Source {
             Source::LikedMusic => "liked_music".into(),
             Source::WatchLater => "watch_later".into(),
             Source::Playlists => "playlists".into(),
+            Source::Mixes => "mixes".into(),
             Source::Subscriptions => "subscriptions".into(),
             Source::Playlist(id) => format!("pl:{id}"),
             Source::Channel(id) => format!("ch:{id}"),
@@ -85,6 +112,9 @@ pub enum Item {
         source: Source,
         title: String,
         subtitle: String,
+        /// Missing in lists cached by 1.2.0.
+        #[serde(default)]
+        artwork: String,
     },
 }
 
@@ -132,12 +162,23 @@ pub fn parse_line(line: &str, source: &Source) -> Option<Item> {
                 source: Source::Playlist(e.id),
                 title: e.title,
                 subtitle: e.channel.or(e.uploader).unwrap_or_default(),
+                artwork: String::new(),
+            })
+        }
+        Source::Mixes => {
+            let artwork = thumbnail(mix_seed(&e.id)?);
+            Some(Item::Folder {
+                title: e.title.strip_prefix("Mix - ").unwrap_or(&e.title).into(),
+                source: Source::Playlist(e.id),
+                subtitle: String::new(),
+                artwork,
             })
         }
         Source::Subscriptions => Some(Item::Folder {
             source: Source::Channel(e.channel_id.unwrap_or(e.id)),
             title: e.title,
             subtitle: String::new(),
+            artwork: String::new(),
         }),
         _ => {
             let hidden = matches!(e.title.as_str(), "[Private video]" | "[Deleted video]")
@@ -201,9 +242,18 @@ pub fn classify_error(stderr: &str) -> String {
 /// yt-dlp's output to a page. Private and deleted videos are left out of the
 /// items but count towards a full page.
 fn parse_page(text: &str, source: &Source) -> Page {
+    let mut items: Vec<Item> = text.lines().filter_map(|l| parse_line(l, source)).collect();
+    if *source == Source::Mixes {
+        // The personal "My Mix" first.
+        items.sort_by_key(|i| {
+            !matches!(i, Item::Folder { source: Source::Playlist(id), .. } if id.starts_with("RDMM"))
+        });
+    }
     Page {
-        items: text.lines().filter_map(|l| parse_line(l, source)).collect(),
-        more: text.lines().filter(|l| l.starts_with('{')).count() >= source.page_size() as usize,
+        items,
+        // The home page has no end and is shuffled on every read.
+        more: *source != Source::Mixes
+            && text.lines().filter(|l| l.starts_with('{')).count() >= source.page_size() as usize,
     }
 }
 
@@ -360,6 +410,7 @@ mod tests {
                 source: Source::Playlist("PLxyz".into()),
                 title: "Night mix".into(),
                 subtitle: "Me".into(),
+                artwork: String::new(),
             })
         );
         for own in ["LL", "WL"] {
@@ -367,6 +418,58 @@ mod tests {
                 r#"{{"id": "{own}", "title": "x", "url": "https://www.youtube.com/playlist?list={own}", "ie_key": "YoutubeTab"}}"#
             );
             assert_eq!(parse_line(&line, &Source::Playlists), None);
+        }
+    }
+
+    #[test]
+    fn home_page_gives_only_mixes_my_mix_first() {
+        let text = format!(
+            "{VIDEO}\n{}\n{}\n{}\n",
+            r#"{"id": "RD2c_dTbAMYLU", "title": "Mix - A song", "ie_key": "YoutubeTab"}"#,
+            r#"{"id": "PLxyz", "title": "A playlist", "ie_key": "YoutubeTab"}"#,
+            r#"{"id": "RDMMJRH_29Y2xzU", "title": "My Mix", "ie_key": "YoutubeTab"}"#,
+        );
+        let folder = |id: &str, title: &str, video: &str| Item::Folder {
+            source: Source::Playlist(id.into()),
+            title: title.into(),
+            subtitle: String::new(),
+            artwork: thumbnail(video),
+        };
+        let page = parse_page(&text, &Source::Mixes);
+        assert_eq!(
+            page.items,
+            [
+                folder("RDMMJRH_29Y2xzU", "My Mix", "JRH_29Y2xzU"),
+                folder("RD2c_dTbAMYLU", "A song", "2c_dTbAMYLU"),
+            ]
+        );
+        assert!(!parse_page(&text.repeat(100), &Source::Mixes).more);
+    }
+
+    #[test]
+    fn mixes_open_beside_their_video() {
+        for (id, video) in [
+            ("RD2c_dTbAMYLU", "2c_dTbAMYLU"),
+            ("RDMM2c_dTbAMYLU", "2c_dTbAMYLU"),
+            ("RDAMVM2c_dTbAMYLU", "2c_dTbAMYLU"),
+            ("RDGMEMCMFH2exzjBeE_zAHHJOdxgVMTUL680IyBSc", "TUL680IyBSc"),
+        ] {
+            let mix = Source::Playlist(id.into());
+            assert!(mix.is_mix(), "{id}");
+            assert_eq!(
+                mix.url(0),
+                format!("https://www.youtube.com/watch?v={video}&list={id}")
+            );
+        }
+        for id in [
+            "PLx",
+            "RD",
+            "RDшшшшшшш",
+            "RDCLAK5uy_kmPRjHDECIcuVwnKsx2Ng7fyNgFKWNJFs",
+        ] {
+            let list = Source::Playlist(id.into());
+            assert!(!list.is_mix(), "{id}");
+            assert!(list.url(0).contains("/playlist?list="), "{id}");
         }
     }
 
@@ -379,6 +482,7 @@ mod tests {
                 source: Source::Channel("UCabc".into()),
                 title: "A Channel".into(),
                 subtitle: String::new(),
+                artwork: String::new(),
             })
         );
     }

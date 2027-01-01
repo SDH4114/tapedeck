@@ -1716,6 +1716,11 @@ input[type="range"]:disabled {
 
 /* ---- YouTube account ---- */
 
+/* Seven keys: mixes take a row of their own. */
+#yta-cols button:first-child {
+  grid-column: 1 / -1;
+}
+
 .yt-signin {
   display: flex;
   align-items: center;

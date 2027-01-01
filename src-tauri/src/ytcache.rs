@@ -105,7 +105,8 @@ impl ListCache {
     }
 
     /// A list page: the cached one whatever its age, or with `refresh` (or
-    /// nothing cached) a new one from `fetch`. Blocks while fetching.
+    /// nothing cached) a new one from `fetch`. An old mix is read anew: a list
+    /// with other songs must not replace it under the pointer. Blocks while fetching.
     pub fn read(
         &self,
         source: &Source,
@@ -117,7 +118,10 @@ impl ListCache {
         let key = (source.clone(), page);
         let (asked, epoch) = {
             let inner = self.inner.lock().unwrap();
-            if !refresh && let Some(e) = inner.lists.get(&key) {
+            if !refresh
+                && let Some(e) = inner.lists.get(&key)
+                && (is_fresh(e.at, now) || !source.is_mix())
+            {
                 return Ok(Listed {
                     items: e.items.clone(),
                     more: e.more,
@@ -230,6 +234,19 @@ mod tests {
 
     fn never() -> anyhow::Result<Page> {
         panic!("must not be fetched")
+    }
+
+    #[test]
+    fn an_old_mix_is_read_anew() {
+        let d = dir("mix");
+        let c = ListCache::load(&d);
+        let mix = Source::Playlist("RD2c_dTbAMYLU".into());
+        c.read(&mix, 0, false, 1000, || Ok(page("a"))).unwrap();
+        let kept = c.read(&mix, 0, false, 1001, never).unwrap();
+        assert_eq!(kept.items, page("a").items);
+        let new = c.read(&mix, 0, false, 1000 + TTL_SECS, || Ok(page("b")));
+        assert_eq!(new.unwrap().items, page("b").items);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

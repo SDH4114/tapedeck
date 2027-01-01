@@ -1,7 +1,7 @@
 //! Live check of the YouTube account: lists read with a browser's cookies,
 //! search, and streaming one video. Needs the internet, yt-dlp and (for play)
 //! an audio device. Prints titles only with `-v`, counts otherwise.
-//! cargo run --example youtube -- list liked|music|later|playlists|subs|search:<q>|ch:<id>|pl:<id> [browser pref] [bin dir] [-v]
+//! cargo run --example youtube -- list liked|music|later|playlists|mixes|subs|search:<q>|ch:<id>|pl:<id> [browser pref] [bin dir] [-v]
 //! cargo run --example youtube -- play <video id> [secs] [browser pref] [bin dir]
 //! cargo run --example youtube -- ahead <video id> [secs] [browser pref] [bin dir]  (resolved 10 s before playing)
 //! cargo run --example youtube -- soak <video id> [secs] [browser pref] [bin dir]  (plays at 3x, prints every status change)
@@ -64,6 +64,7 @@ fn main() -> anyhow::Result<()> {
                 "music" => Source::LikedMusic,
                 "later" => Source::WatchLater,
                 "playlists" => Source::Playlists,
+                "mixes" => Source::Mixes,
                 "subs" => Source::Subscriptions,
                 q if q.starts_with("ch:") => Source::Channel(q[3..].to_string()),
                 q if q.starts_with("pl:") => Source::Playlist(q[3..].to_string()),
